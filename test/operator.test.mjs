@@ -12,6 +12,7 @@ import { Effect, Layer, ManagedRuntime } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { AbiCodec, HttpTransport, Transport, readContract } from "@tevm/effect"
 import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
+import { roleWallets, request, testBoundary } from "./role-signer.fixture.mjs"
 import { openOperator } from "../agent/operator.mjs"
 import { nodeGameLayer } from "../agent/runtime.mjs"
 import { stateAfter } from "../channel/Rules.vibe"
@@ -51,23 +52,47 @@ test("the operator notices a terminal move, settles it once from the hub and res
   t.after(() => chain.dispose())
   const call = (method,params=[]) => chain.runPromise(Transport.use(service=>service.request(method,params)))
   const accounts = await call("eth_accounts")
-  const hub = accounts[2], payout = accounts[4], deployer = accounts[5]
+  const wallets = await roleWallets(t,call,rpc)
+  const {hub,deployer} = wallets
+  const payout = accounts[4]
   const receiptOf = hash => call("eth_getTransactionReceipt",[hash])
-  const send = async tx => {
-    const receipt = await receiptOf(await call("eth_sendTransaction", [{gas:"0xf00000", ...tx}]))
-    assert.equal(receipt.status,"0x1")
-    return receipt
-  }
   const keccak = bytes => chain.runPromise(AbiCodec.use(codec=>codec.keccak256(bytes)))
   const lobbyRead = (functionName,args=[]) => chain.runPromise(readContract({address:config.lobby,abi,functionName,args}))
-  const deploy = async data => (await send({from:deployer,data})).contractAddress
-  const publish = async runtime => {
+  const gameCode = async runtime => {
     const initial = await chain.runPromise(stateAfter({runtime}))
-    return deploy((await chain.runPromise(publishGame(runtime, initial))).data)
+    return (await chain.runPromise(publishGame(runtime, initial))).data
   }
-  const lobbyCode = await chain.runPromise(AbiCodec.use(codec=>codec.encodeDeployData(abi,deployment.GameLobby,[[hub,payout,zero,5n,10n,3600n,3600n]])))
-  const config = {rpc, firstBlock:0, lobby:(await deploy(lobbyCode)).toLowerCase(),
-    rules:{lines:await publish(games.lines.runtime), takeaway:await publish(games.takeaway.runtime)}}
+  const artifacts = [
+    await chain.runPromise(AbiCodec.use(codec=>codec.encodeDeployData(abi,deployment.GameLobby,[[hub,payout,zero,5n,10n,3600n,3600n]]))),
+    await gameCode(games.lines.runtime), await gameCode(games.takeaway.runtime)
+  ]
+  const approvals = await Promise.all(artifacts.map(async (data,n)=>({nonce:String(n),initCodeHash:await keccak(data)})))
+  const deploySigner = await wallets.start("deployer",{approvals})
+  await testBoundary(deploySigner)
+  const deployTx = {from:deployer,data:artifacts[0],value:"0x0"}
+  const deny = async (signer,tx)=>assert.equal((await request(signer.url,"eth_sendTransaction",[tx])).error.code,-32000)
+  for (const change of [{to:hub},{value:"0x1"},{from:hub},{data:artifacts[1]},{nonce:"0x1"},{gas:"0x1000001"},{authorizationList:[]}]) {
+    await deny(deploySigner,{...deployTx,...change})
+  }
+  assert.deepEqual(await wallets.unlocks(),[])
+  const contracts = []
+  for (const data of artifacts) {
+    const result = await request(deploySigner.url,"eth_sendTransaction",[{from:deployer,data}])
+    assert.equal(result.error,undefined,JSON.stringify(result.error))
+    const receipt = await receiptOf(result.result)
+    assert.equal(receipt.status,"0x1")
+    assert.equal(receipt.from.toLowerCase(),deployer)
+    assert.equal(receipt.to,null)
+    contracts.push(receipt.contractAddress.toLowerCase())
+  }
+  await deny(deploySigner,deployTx)
+  const config={rpc,firstBlock:0,lobby:contracts[0],rules:{lines:contracts[1],takeaway:contracts[2]}}
+  const hubSigner=await wallets.start("hub",{lobby:config.lobby})
+  await testBoundary(hubSigner)
+  for (const change of [{to:deployer},{to:undefined},{value:"0x1"},{from:deployer},{}]) {
+    await deny(hubSigner,{from:hub,to:config.lobby,data:artifacts[0],...change})
+  }
+  assert.deepEqual(await wallets.unlocks(),["deployer","deployer","deployer"])
   const builtins = {lines:await keccak(games.lines.runtime), takeaway:await keccak(games.takeaway.runtime)}
 
   // The hub relay, reached over HTTP exactly as the operator reaches a deployed one.
@@ -113,9 +138,9 @@ test("the operator notices a terminal move, settles it once from the hub and res
   let settled
   const done = new Promise(resolve => { settled = resolve })
   const open = () => openOperator({
-    directory, network:config, relay:relayUrl, signerRpc:rpc, builtins,
+    directory, network:config, relay:relayUrl, signerRpc:hubSigner.url, builtins,
     pollInterval:"200 millis", confirmInterval:"200 millis",
-    onOutcome: outcome => { outcomes.push(outcome); if (outcome.status === "settled") settled(outcome) }
+    onOutcome: outcome => { outcomes.push(outcome); settled(outcome) }
   })
   const first = await open()
   t.after(() => first.close())
@@ -133,6 +158,7 @@ test("the operator notices a terminal move, settles it once from the hub and res
   // The terminal move arrives while the operator is polling. Nobody tells it.
   await play(4)
   const outcome = await done
+  assert.equal(outcome.status,"settled",outcome.detail)
   assert.equal(outcome.matchId,matchId)
   assert.match(outcome.detail,/^0x[0-9a-f]{64}$/)
 
@@ -170,4 +196,10 @@ test("the operator notices a terminal move, settles it once from the hub and res
   assert.equal(await call("eth_getTransactionCount",[hub,"latest"]),nonce)
   assert.equal(await lobbyRead("credits",[payout]),10n)
   assert.equal(outcomes.filter(entry => entry.status === "settled").length,1)
+  assert.deepEqual(await wallets.unlocks(),["deployer","deployer","deployer","hub"])
+  await hubSigner.close()
+  await assert.rejects(second.hub(), err=>{
+    const message=String(err)
+    return message.includes("private signer") && !message.includes(hubSigner.url)
+  })
 })

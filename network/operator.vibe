@@ -137,9 +137,9 @@ export function operator(
   effect function hubAccount() {
     const hub = (try readAddress(config, "hub")) as Address
     provide signer {
-      const chain = try getChainId()
+      const chain = getChainId() catch effect () => { throw fail("signer-chain", "Unable to read the chain ID from the private signer.") }
       if (chain !== BASE_ID) throw fail("wrong-chain", `The operator signer serves chain ${chain}, not Base (${BASE}).`)
-      const accounts = try getAccounts()
+      const accounts = getAccounts() catch effect () => { throw fail("signer-accounts", "Unable to read the private signer account.") }
       if (!accounts.some((account) => account.toLowerCase() === hub)) {
         throw fail("signer", `The operator signer does not hold the hub account ${hub}.`)
       }
@@ -177,10 +177,10 @@ export function operator(
     try ethCall(transaction)
     provide signer {
       // A settlement sent by an earlier attempt may still be in the pool. Wait for it instead of racing it.
-      const queued = try getTransactionCount(hub, "pending")
-      const mined = try getTransactionCount(hub, "latest")
+      const queued = getTransactionCount(hub, "pending") catch effect () => { throw fail("signer-nonce", "Unable to read the private signer pending nonce.") }
+      const mined = getTransactionCount(hub, "latest") catch effect () => { throw fail("signer-nonce", "Unable to read the private signer mined nonce.") }
       if (queued > mined) throw fail("in-flight", `The hub has ${queued - mined} pending transaction(s). Nothing was sent.`)
-      return try sendTransaction(transaction)
+      return sendTransaction(transaction) catch effect () => { throw fail("signer-submit", "The private signer did not acknowledge the settlement. Check its upstream and gas limits.") }
     }
   }
 
