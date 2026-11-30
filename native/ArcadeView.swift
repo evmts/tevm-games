@@ -3,16 +3,35 @@ import WebKit
 
 // Game JavaScript runs in WebKit's content process. There is no script message handler, EIP-1193
 // provider or bridge into JavaScriptCore. A clicked same-origin main-frame link can open a form.
+enum NativeUtility {
+    case wrap(String), unwrap(String), revoke(token:String,spender:String)
+    init?(_ url:URL) {
+        guard url.scheme=="tevm-arcade",let host=url.host,url.path.isEmpty,url.user==nil,url.password==nil,url.port==nil,url.fragment==nil,
+              let items=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems else{return nil}
+        if (host=="wrap" || host=="unwrap"),items.count==1,items[0].name=="amount",let amount=items[0].value,
+           amount.count<=96,amount.range(of:"^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,18})?$",options:.regularExpression) != nil {
+            self = host=="wrap" ? .wrap(amount) : .unwrap(amount)
+            return
+        }
+        guard host=="revoke",items.count==2,Set(items.map(\.name))==Set(["token","spender"]),
+              let token=items.first(where:{$0.name=="token"})?.value,let spender=items.first(where:{$0.name=="spender"})?.value,
+              [token,spender].allSatisfy({$0.range(of:"^0x[0-9a-fA-F]{40}$",options:.regularExpression) != nil}) else{return nil}
+        self = .revoke(token:token,spender:spender)
+    }
+}
+
 @MainActor final class ArcadeView: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
     private let assets: URL
     private var gestureAt = Date.distantPast
     private var monitor: Any?
     private let transfer: (String,String,String)->Void
+    private let utility: (NativeUtility)->Void
     private let navigateWallet: (String)->Void
     private(set) var web: WKWebView!
-    init(assets: URL, dataStore: WKWebsiteDataStore? = nil, navigateWallet: @escaping(String)->Void = {_ in}, transfer: @escaping(String,String,String)->Void) {
+    init(assets: URL, dataStore: WKWebsiteDataStore? = nil, navigateWallet: @escaping(String)->Void = {_ in}, utility: @escaping(NativeUtility)->Void = {_ in}, transfer: @escaping(String,String,String)->Void) {
         self.assets=assets.resolvingSymlinksInPath().standardizedFileURL
         self.transfer=transfer
+        self.utility=utility
         self.navigateWallet=navigateWallet
         super.init()
         let config=WKWebViewConfiguration()
@@ -43,6 +62,7 @@ import WebKit
             gestureAt = .distantPast
             decisionHandler(.cancel)
             if let values=Self.transferIntent(url) {transfer(values.0,values.1,values.2)}
+            else if let action=NativeUtility(url){utility(action)}
             else if let host=url.host,["wallet","receive","send"].contains(host),url.absoluteString=="tevm-arcade://"+host {navigateWallet(host)}
             return
         }

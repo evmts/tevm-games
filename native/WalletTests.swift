@@ -61,8 +61,31 @@ private func rejectAsync(_ f:() async throws->Void) async throws {do{try await f
             try check(firstHash.count==66,"submitted transfer")
             try await rejectAsync{_=try await active.send(q)}
         }
+        let weth="0x4200000000000000000000000000000000000006",token="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        for (asset,amount) in [("Wrap","0.000002"),("Unwrap","0.000001"),("Revoke","0")] {
+            let q=try await active.prepare(asset:asset,recipient:asset=="Revoke" ? recipient : "",amount:amount,contract:asset=="Revoke" ? token : "")
+            try check(q.destination.lowercased()==(asset=="Revoke" ? token : weth).lowercased(),"review contract")
+            if asset=="Revoke" {try check(q.allowance.hasSuffix("01f4") && q.data.hasSuffix(String(repeating:"0",count:64)),"exact allowance review")}
+            else {try check(q.recipient.lowercased()==sender,"wrap recipient")}
+            _=try await active.send(q)
+        }
+        let engine=try WalletEngine(source:source),key=String(repeating:"00",count:31)+"11"
+        let term=["nonce":"0x0","gas":"0x10000","price":"0x2","tip":"0x1"]
+        var wrap=try engine.call("intent",["from":sender,"asset":"Wrap","recipient":"","amount":"0.5"],as:[String:String].self)
+        wrap["to"]=recipient
+        try reject{_=try engine.call("sign",["key":"0x"+key,"quote":term,"intent":wrap],as:[String:String].self)}
+        var revoke=try engine.call("intent",["from":sender,"asset":"Revoke","recipient":recipient,"amount":"0","contract":token],as:[String:String].self)
+        let wrong=String(revoke["data"]!.dropLast())+"1"
+        revoke["data"]=wrong
+        try reject{_=try engine.call("sign",["key":"0x"+key,"quote":term,"intent":revoke],as:[String:String].self)}
+        try await rejectAsync{_=try await active.prepare(asset:"Revoke",recipient:recipient,amount:"1",contract:token)}
+        try await rejectAsync{_=try await active.prepare(asset:"Revoke",recipient:recipient,amount:"0",contract:sender)}
+        try await rejectAsync{_=try await active.prepare(asset:"Wrap",recipient:recipient,amount:"1")}
+        let block=try await rpc.request("eth_blockNumber",[])
+        try await rejectAsync{_=try await preview.simulate(["from":sender,"to":recipient,"value":"0x1","data":"0xd0e30db0"],at:block)}
+        try await rejectAsync{_=try await preview.simulate(["from":sender,"to":token,"value":"0x0","data":wrong],at:block)}
         let balance=try await active.balances()
         try check(balance.contains("8.75 USDC"),"real token balance after receipt")
-        print("PASS native Voltaire, backup/recovery, ZEVM fork and two confirmed local transfers.")
+        print("PASS native Voltaire, backup/recovery, ZEVM fork and five confirmed local ETH/USDC/WETH/allowance transactions with tamper refusal.")
     }
 }

@@ -16,6 +16,17 @@ private func call(_ node: OpaquePointer, _ method: String, _ params: [Any]) thro
     guard status==0,length>0,length<2_000_000,let reply=try JSONSerialization.jsonObject(with:Data(bytes:out,count:length)) as? [String:Any],let result=reply["result"] else {throw PreviewError.invalid}
     return result
 }
+private func allowedCall(to:String,value:String,data:String)->Bool {
+    let weth="0x4200000000000000000000000000000000000006"
+    let usdc="0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+    let wordAddress="[0]{24}[0-9a-f]{40}"
+    if data=="0x" {return value != "0x0"}
+    if to==weth, data=="0xd0e30db0" {return value != "0x0"}
+    guard value=="0x0" else{return false}
+    if to==weth, data.range(of:"^0x2e1a7d4d[0-9a-f]{64}$",options:.regularExpression) != nil {return true}
+    if to==usdc, data.range(of:"^0xa9059cbb"+wordAddress+"[0-9a-f]{64}$",options:.regularExpression) != nil {return true}
+    return data.range(of:"^0x095ea7b3"+wordAddress+"0{64}$",options:.regularExpression) != nil
+}
 @main struct Preview {
     static func main() {
         do {
@@ -24,7 +35,7 @@ private func call(_ node: OpaquePointer, _ method: String, _ params: [Any]) thro
                   let block=request["block"],block.range(of:"^0x[0-9a-f]{1,16}$",options:.regularExpression) != nil,
                   let to=request["to"],let from=request["from"],[from,to].allSatisfy({$0.range(of:"^0x[0-9a-fA-F]{40}$",options:.regularExpression) != nil}),
                   let value=request["value"],value.range(of:"^0x[0-9a-f]{1,64}$",options:.regularExpression) != nil,
-                  let data=request["data"],data=="0x" || (value=="0x0" && to.lowercased()=="0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" && data.range(of:"^0xa9059cbb[0-9a-f]{128}$",options:.regularExpression) != nil)
+                  let data=request["data"],allowedCall(to:to.lowercased(),value:value,data:data)
             else {throw PreviewError.invalid}
             #if LOCAL_TEST
             guard let rpc=ProcessInfo.processInfo.environment["TEVM_TEST_RPC"],URL(string:rpc)?.host=="127.0.0.1" else {throw PreviewError.invalid}

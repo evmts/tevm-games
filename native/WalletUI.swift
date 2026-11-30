@@ -57,6 +57,16 @@ import CoreImage.CIFilterBuiltins
                     guard (try? self.wallet.address()) != nil else{return}
                     if destination=="receive" {self.receive()}
                     if destination=="send" {self.sendTransfer()}
+                },utility:{[weak self] action in
+                    guard let self,!self.busy else{return}
+                    self.tabs.selectedSegment=0;self.showTab()
+                    guard (try? self.wallet.address()) != nil else{return}
+                    self.lock(true)
+                    switch action {
+                    case .wrap(let amount):self.review(asset:"Wrap",recipient:"",amount:amount)
+                    case .unwrap(let amount):self.review(asset:"Unwrap",recipient:"",amount:amount)
+                    case let .revoke(token,spender):self.review(asset:"Revoke",recipient:spender,amount:"0",contract:token)
+                    }
                 },transfer:{[weak self] asset,to,units in
                     guard let self,!self.busy else{return}
                     self.tabs.selectedSegment=0;self.showTab()
@@ -149,13 +159,26 @@ import CoreImage.CIFilterBuiltins
         let to=NSTextField(),amount=NSTextField();to.placeholderString="Recipient · 0x…";amount.placeholderString="Amount";to.stringValue=defaultTo;amount.stringValue=defaultAmount
         guard dialog("Send on Base","",fields:[currency,to,amount],accept:"Review") else{lock(false);return}
         let asset=currency.titleOfSelectedItem ?? "",recipient=to.stringValue,units=amount.stringValue
-        status.stringValue="Simulating transfer…"
+        review(asset:asset,recipient:recipient,amount:units)
+    }
+    private func review(asset:String,recipient:String,amount:String,contract:String="") {
+        status.stringValue="Simulating on Base…"
         Task{@MainActor in
             defer{lock(false)}
             do {
-                let q=try await wallet.prepare(asset:asset,recipient:recipient,amount:units)
-                let info=["Network   "+q.chain,"From   "+q.from,"Recipient   "+q.recipient,"Asset   "+q.token,"Gas limit   "+q.gas,"Fee cap   "+q.price,"Maximum execution fee   "+q.maxFee,"Estimated L1 data fee   "+q.l1Estimate,"Nonce   "+q.nonce,"Call data   "+q.data].joined(separator:"\n\n")
-                guard dialog("Send "+q.amount+" "+q.asset+"?",info,accept:"Sign and send") else{status.stringValue="Transfer cancelled.";return}
+                let q=try await wallet.prepare(asset:asset,recipient:recipient,amount:amount,contract:contract)
+                let title:String,role:String
+                switch q.asset {
+                case "Revoke":title="Set this token allowance to zero?";role="Spender"
+                case "Wrap":title="Wrap "+q.amount+" ETH into WETH?";role="WETH credited to"
+                case "Unwrap":title="Unwrap "+q.amount+" WETH into ETH?";role="ETH returned to"
+                default:title="Send "+q.amount+" "+q.asset+"?";role="Recipient"
+                }
+                var lines=["Network   "+q.chain,"From   "+q.from,role+"   "+q.recipient,"Destination   "+q.destination,"Asset   "+q.token]
+                if q.asset=="Revoke"{lines.append("Current allowance (raw units, hex)   "+q.allowance);lines.append("New allowance   0")}
+                lines += ["Gas limit   "+q.gas,"Fee cap   "+q.price,"Maximum execution fee   "+q.maxFee,"Estimated L1 data fee   "+q.l1Estimate,"Nonce   "+q.nonce,"Call data   "+q.data]
+                let info=lines.joined(separator:"\n")
+                guard dialog(title,info,accept:"Sign and send") else{status.stringValue="Transfer cancelled.";return}
                 let hash=try await wallet.send(q);status.stringValue="Submitted to Base: "+hash
             } catch {status.stringValue=error.localizedDescription}
         }

@@ -9,7 +9,13 @@ import WebKit
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:900,height:680),styleMask:[.titled,.closable],backing:.buffered,defer:false)
         var launches=0
         var quickActions=[String]()
-        let arcade=ArcadeView(assets:root,dataStore:.nonPersistent(),navigateWallet:{quickActions.append($0)},transfer:{_,_,_ in launches += 1})
+        let arcade=ArcadeView(assets:root,dataStore:.nonPersistent(),navigateWallet:{quickActions.append($0)},utility:{ action in
+            switch action {
+            case .wrap(let amount): quickActions.append("wrap "+amount)
+            case .unwrap(let amount): quickActions.append("unwrap "+amount)
+            case .revoke(_,let who):quickActions.append("revoke "+who)
+            }
+        },transfer:{_,_,_ in launches += 1})
         window.contentView=arcade.web;window.center();NSApp.activate();window.makeKeyAndOrderFront(nil)
         Task{@MainActor in
             do{
@@ -78,17 +84,25 @@ import WebKit
                   approved.textContent='Native wallet test';approved.style='position:fixed;left:5px;top:5px;width:170px;height:60px;z-index:100000;background:white;';
                   document.body.append(approved);approved.focus();true
                   """)
-                // Route a Return key through this test application's event loop to activate the focused link.
+                // Route a Return key through the real AppKit event loop for each allowed catalog intent.
                 NSApp.activate();window.makeKeyAndOrderFront(nil);window.makeFirstResponder(arcade.web)
                 try await Task.sleep(nanoseconds:300_000_000)
-                for kind in [NSEvent.EventType.keyDown,.keyUp] {
-                    let key=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36)!
-                    NSApp.postEvent(key,atStart:false)
-                    try await Task.sleep(nanoseconds:100_000_000)
+                let token="0x0000000000000000000000000000000000000002",spender="0x0000000000000000000000000000000000000003"
+                for (path,expected) in [("send","send"),("wrap?amount=0.1","wrap 0.1"),("unwrap?amount=0.1","unwrap 0.1"),("revoke?token="+token+"&spender="+spender,"revoke "+spender)] {
+                    _=try await arcade.web.callAsyncJavaScript("const link=document.getElementById('native-gesture-probe');link.href='tevm-arcade://'+path;link.focus();return true",arguments:["path":path],in:nil,contentWorld:.page)
+                    for kind in [NSEvent.EventType.keyDown,.keyUp] {
+                        let key=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36)!
+                        NSApp.postEvent(key,atStart:false)
+                        try await Task.sleep(nanoseconds:100_000_000)
+                    }
+                    let until=Date().addingTimeInterval(3)
+                    while quickActions.isEmpty && Date()<until {try await Task.sleep(nanoseconds:50_000_000)}
+                    guard quickActions==[expected] else {throw NSError(domain:"User-activated wallet handoff missing",code:4)}
+                    quickActions.removeAll()
                 }
-                let until=Date().addingTimeInterval(3)
-                while quickActions.isEmpty && Date()<until {try await Task.sleep(nanoseconds:50_000_000)}
-                guard quickActions==["send"] else {throw NSError(domain:"User-activated wallet handoff missing",code:4)}
+                for bad in ["wrap?amount=1&to="+spender,"unwrap?amount=-1","revoke?token="+token+"&spender="+spender+"&amount=1","revoke?token="+token+"&token="+token] {
+                    guard NativeUtility(URL(string:"tevm-arcade://"+bad)!)==nil else{throw NSError(domain:"Forbidden utility fields accepted",code:8)}
+                }
                 guard ArcadeView.transferIntent(URL(string:"tevm-arcade://transfer?asset=BTC&recipient=0x0000000000000000000000000000000000000001&amount=1")!)==nil else{throw NSError(domain:"Unknown asset accepted",code:3)}
                 print("PASS offline local WebKit game, changed raylib pixels, isolated signing and backup, blocked scripted handoff, and native keyboard wallet handoff.")
                 exit(0)
