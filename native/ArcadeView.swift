@@ -10,12 +10,13 @@ import WebKit
     private let transfer: (String,String,String)->Void
     private let navigateWallet: (String)->Void
     private(set) var web: WKWebView!
-    init(assets: URL, navigateWallet: @escaping(String)->Void = {_ in}, transfer: @escaping(String,String,String)->Void) {
+    init(assets: URL, dataStore: WKWebsiteDataStore? = nil, navigateWallet: @escaping(String)->Void = {_ in}, transfer: @escaping(String,String,String)->Void) {
         self.assets=assets.resolvingSymlinksInPath().standardizedFileURL
         self.transfer=transfer
         self.navigateWallet=navigateWallet
         super.init()
         let config=WKWebViewConfiguration()
+        if let dataStore {config.websiteDataStore=dataStore}
         config.setURLSchemeHandler(self,forURLScheme:"tevm-game")
         config.userContentController.addUserScript(WKUserScript(source:"if (location.protocol === 'tevm-game:' && location.host === 'local') Object.defineProperty(window,'tevmArcadeNative',{value:Object.freeze({version:'1'}),writable:false,configurable:false});",injectionTime:.atDocumentStart,forMainFrameOnly:true))
         config.preferences.javaScriptCanOpenWindowsAutomatically=false

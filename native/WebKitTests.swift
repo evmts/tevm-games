@@ -8,14 +8,29 @@ import WebKit
         let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:900,height:680),styleMask:[.titled,.closable],backing:.buffered,defer:false)
         var launches=0
-        let arcade=ArcadeView(assets:root,transfer:{_,_,_ in launches += 1})
-        window.contentView=arcade.web;window.orderFront(nil)
+        var quickActions=[String]()
+        let arcade=ArcadeView(assets:root,dataStore:.nonPersistent(),navigateWallet:{quickActions.append($0)},transfer:{_,_,_ in launches += 1})
+        window.contentView=arcade.web;window.center();NSApp.activate();window.makeKeyAndOrderFront(nil)
         Task{@MainActor in
             do{
                 // Prevent remote assets and APIs from helping this test pass.
                 let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
                 let blocker=try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"TevmArcadeNativeOfflineTest",encodedContentRuleList:rules)
                 if let blocker{arcade.web.configuration.userContentController.add(blocker)}
+                // Keep WebGL's displayed framebuffer readable after compositing during pixel assertions.
+                arcade.web.configuration.userContentController.addUserScript(WKUserScript(source:"""
+                // A CI window may be occluded. Drive pending platform frame callbacks explicitly.
+                const schedule=window.requestAnimationFrame.bind(window), cancel=window.cancelAnimationFrame.bind(window);
+                const queued=new Map(); window.requestAnimationFrame=callback=>{
+                  const id=schedule(now=>{if (queued.delete(id)) callback(now)});queued.set(id,callback);return id;
+                };window.cancelAnimationFrame=id=>{queued.delete(id);cancel(id)};
+                window.advanceArcadeTestFrame=()=>{for(const [id,fn] of Array.from(queued)){queued.delete(id);cancel(id);fn(performance.now());}};
+                const platformContext=HTMLCanvasElement.prototype.getContext;
+                HTMLCanvasElement.prototype.getContext=function(kind, options, ...rest) {
+                    if (kind==='webgl2'||kind==='webgl'||kind==='experimental-webgl') options={...options,preserveDrawingBuffer:true};
+                    return platformContext.call(this,kind,options,...rest);
+                };
+                """,injectionTime:.atDocumentStart,forMainFrameOnly:true))
                 arcade.show(path:"#/games")
                 func evaluate(_ script:String) async throws->Bool {try await arcade.web.evaluateJavaScript(script) as? Bool ?? false}
                 func wait(_ script:String) async throws {
@@ -27,7 +42,7 @@ import WebKit
                     let body=try? await arcade.web.callAsyncJavaScript("""
                     const a=performance.getEntriesByType('resource').map(r=>r.name).filter(n=>n.includes('wasm')).slice(0,2);
                     let probe='';for (const url of a) {try {const r=await fetch(url);probe+=r.status+':'+(await r.arrayBuffer()).byteLength;} catch(e){probe+=String(e);}}
-                    return document.body.innerText.slice(0,240)+' | '+a.join(',')+' | '+probe
+                    return document.body.innerText.slice(0,240)+' | '+a.join(',')+' | '+probe+' secure='+isSecureContext+' subtle='+typeof crypto.subtle+' stages='+document.querySelectorAll('[data-stage]').length+' canvases='+Array.from(document.querySelectorAll('[data-stage]')).map(n=>!!n.shadowRoot?.querySelector('canvas'))
                     """,arguments:[:],in:nil,contentWorld:.page)
                     throw NSError(domain:"Native arcade check: "+String(describing:body),code:1)
                 }
@@ -35,15 +50,49 @@ import WebKit
                 try await wait("Array.from(document.querySelectorAll('button, a')).some(e=>e.textContent.trim()==='Practice' || /Play locally|Local practice/i.test(e.textContent))")
                 _ = try await evaluate("Array.from(document.querySelectorAll('button, a')).find(e=>e.textContent.trim()==='Practice' || /Play locally|Local practice/i.test(e.textContent)).click(); true")
                 try await wait("!!document.querySelector('[data-move]')")
+                let stageReady="Array.from(document.querySelectorAll('[data-stage]')).some(n=>!!n.shadowRoot?.querySelector('canvas'))"
+                try await wait(stageReady)
+                @MainActor func stageImage() async throws -> String {
+                    let value=try await arcade.web.callAsyncJavaScript("""
+                    window.advanceArcadeTestFrame();
+                    const canvas=Array.from(document.querySelectorAll('[data-stage]')).map(n=>n.shadowRoot?.querySelector('canvas')).find(Boolean);
+                    if (!canvas || canvas.width < 20 || canvas.height < 20) throw new Error('Empty raylib stage');
+                    const gl=canvas.getContext('webgl2')||canvas.getContext('webgl');
+                    if (!gl || !gl.getContextAttributes().preserveDrawingBuffer) throw new Error('Unreadable WebGL framebuffer');
+                    return canvas.toDataURL('image/png');
+                    """,arguments:[:],in:nil,contentWorld:.page)
+                    guard let image=value as? String,image.count>400 else{throw NSError(domain:"Missing rendered raylib image",code:6)}
+                    return image
+                }
+                try await Task.sleep(nanoseconds:250_000_000)
+                let before=try await stageImage()
                 _ = try await evaluate("document.querySelector('[data-move]').click(); true")
-                try await wait("!!document.querySelector('[aria-label*=\"seat 0\"], [aria-label*=\"Seat 0\"]') || /1 move/i.test(document.body.innerText)")
+                try await wait("/Seat 1 to move/i.test(document.body.innerText) || /1 move/i.test(document.body.innerText)")
+                try await Task.sleep(nanoseconds:250_000_000)
+                guard try await stageImage() != before else {throw NSError(domain:"Zig move did not change rendered raylib pixels",code:7)}
                 _ = try await evaluate("let a=document.createElement('a');a.href='tevm-arcade://transfer?asset=ETH&recipient=0x0000000000000000000000000000000000000001&amount=1'; document.body.append(a);a.click();true")
                 try await Task.sleep(nanoseconds:250_000_000)
                 guard launches==0 else{throw NSError(domain:"Page opened a native signing form unaided",code:2)}
+                _ = try await evaluate("""
+                  let approved=document.createElement('a');approved.id='native-gesture-probe';approved.href='tevm-arcade://send';
+                  approved.textContent='Native wallet test';approved.style='position:fixed;left:5px;top:5px;width:170px;height:60px;z-index:100000;background:white;';
+                  document.body.append(approved);approved.focus();true
+                  """)
+                // Route a Return key through this test application's event loop to activate the focused link.
+                NSApp.activate();window.makeKeyAndOrderFront(nil);window.makeFirstResponder(arcade.web)
+                try await Task.sleep(nanoseconds:300_000_000)
+                for kind in [NSEvent.EventType.keyDown,.keyUp] {
+                    let key=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36)!
+                    NSApp.postEvent(key,atStart:false)
+                    try await Task.sleep(nanoseconds:100_000_000)
+                }
+                let until=Date().addingTimeInterval(3)
+                while quickActions.isEmpty && Date()<until {try await Task.sleep(nanoseconds:50_000_000)}
+                guard quickActions==["send"] else {throw NSError(domain:"User-activated wallet handoff missing",code:4)}
                 guard ArcadeView.transferIntent(URL(string:"tevm-arcade://transfer?asset=BTC&recipient=0x0000000000000000000000000000000000000001&amount=1")!)==nil else{throw NSError(domain:"Unknown asset accepted",code:3)}
-                print("PASS signed local origin, bundled offline practice, player move and absence of web signing/backup capabilities.")
+                print("PASS offline local WebKit game, changed raylib pixels, isolated signing and backup, blocked scripted handoff, and native keyboard wallet handoff.")
                 exit(0)
-            }catch{FileHandle.standardError.write(Data((error.localizedDescription+"\n").utf8));exit(1)}
+            }catch{FileHandle.standardError.write(Data((String(describing:error)+" "+((error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? "")+"\n").utf8));exit(1)}
         }
         app.run()
     }
