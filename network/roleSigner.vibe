@@ -1,0 +1,69 @@
+import {
+  AbiCodec, estimateGas, getChainId, getGasPrice, getMaxPriorityFeePerGas, getTransactionCount,
+  readContract, type Address, type Hex
+} from "@tevm/effect"
+import { Abi, Hex as Bytes, Address as Addresses } from "voltaire-effect/primitives"
+import { Signer, type TransactionRequest } from "voltaire-effect/signer"
+import { LOBBY_ABI } from "./abi.ts"
+import lobby from "../generated/lobby.json" with { type: "json" }
+
+export interface SignerPolicy {
+  role: "hub" | "deployer"
+  account: Address
+  lobby?: Address
+  approvals: ReadonlyArray<{nonce: string; initCodeHash: string}>
+  gasCap: bigint
+  gasPriceCap: bigint
+}
+
+export error SignerRefusal { message: string }
+const refuse = (message: string) => new SignerRefusal({ message })
+const bytes = /^0x(?:[0-9a-f]{2})+$/
+const quantity = /^0x(?:0|[1-9a-f][0-9a-f]{0,15})$/
+
+export effect function checkNetwork(policy: SignerPolicy) {
+  if ((try getChainId()) !== 8453n) throw refuse("Signer upstream is not Base.")
+  if (policy.role === "hub") {
+    const onChain = try readContract({address:policy.lobby!,abi:LOBBY_ABI,functionName:"hub"})
+    if (typeof onChain !== "string" || onChain.toLowerCase() !== policy.account) throw refuse("The lobby names another hub.")
+  }
+}
+
+/** Canonically decode and re-encode settlements. Constructor approvals bind every byte and the nonce. */
+export effect function prepareRoleTransaction(policy: SignerPolicy, tx: Record<string,unknown>) {
+  if (Object.keys(tx).some(key=>!["from","to","value","data","gas","nonce"].includes(key))) throw refuse("Unsupported transaction field.")
+  if (typeof tx.from !== "string" || tx.from.toLowerCase() !== policy.account) throw refuse("Incorrect account.")
+  if (tx.value !== undefined && tx.value !== "0x0") throw refuse("Value must be zero.")
+  if (typeof tx.data !== "string" || !bytes.test(tx.data) || tx.data.length > 2+128*1024*2) throw refuse("Invalid transaction data.")
+  const data = tx.data as Hex
+  if (tx.gas !== undefined && (typeof tx.gas !== "string" || !quantity.test(tx.gas))) throw refuse("Invalid gas limit.")
+  if (tx.nonce !== undefined && (typeof tx.nonce !== "string" || !quantity.test(tx.nonce))) throw refuse("Invalid nonce.")
+  if (policy.role === "hub") {
+    if (typeof tx.to !== "string" || tx.to.toLowerCase() !== policy.lobby) throw refuse("Only the configured lobby can be called.")
+    const decoded = Abi.decodeFunctionData(lobby, try Bytes.toBytes(data)) catch effect () => {throw refuse("Settlement calldata required.")}
+    if (decoded.name !== "settle") throw refuse("Only settlement is permitted.")
+    const encoded = try Abi.encodeFunctionData(lobby, "settle", decoded.params)
+    if (encoded !== data) throw refuse("Noncanonical settlement.")
+  } else if (tx.to !== undefined && tx.to !== null) throw refuse("Only contract creation is permitted.")
+  try checkNetwork(policy)
+  const pending = try getTransactionCount(policy.account,"pending")
+  const mined = try getTransactionCount(policy.account,"latest")
+  if (pending !== mined || (tx.nonce !== undefined && tx.nonce !== "0x"+pending.toString(16))) throw refuse("Account nonce is unavailable.")
+  if (policy.role === "deployer") {
+    const digest = try (try AbiCodec).keccak256(data)
+    if (!policy.approvals.some(row=>row.nonce === pending.toString() && row.initCodeHash === digest)) throw refuse("Deployment not approved for this nonce.")
+  }
+  const to = policy.role === "hub" ? policy.lobby : undefined
+  const needed = try estimateGas({from:policy.account,to,data,value:0n})
+  const gasLimit = typeof tx.gas === "string" ? try Effect.try(()=>BigInt(tx.gas as string)) : (needed*110n+99n)/100n
+  if (gasLimit < needed || gasLimit > policy.gasCap) throw refuse("Gas limit outside signer policy.")
+  const [price, tip] = try.all [getGasPrice(), getMaxPriorityFeePerGas()]
+  if (price === 0n || price > policy.gasPriceCap || tip > price) throw refuse("Gas price outside signer policy.")
+  return {type:2 as const, chainId:8453n, nonce:pending, gasLimit, maxFeePerGas:price,maxPriorityFeePerGas:tip,to,data,value:0n}
+}
+
+export effect function signApproved(account: Address, transaction: TransactionRequest) {
+  const signer = try Signer
+  if (Addresses.toHex(signer.address).toLowerCase() !== account) throw refuse("Keystore address differs from configured account.")
+  return try signer.signTransaction(transaction)
+}

@@ -26,3 +26,23 @@ The hub submits its canonical stream head in both settlement modes. A seat may s
 Run `bun run operator` on the operator machine with ARCADE_PUBLIC_NETWORK, ARCADE_RELAY_URL, and ARCADE_OPERATOR_RPC. The last setting points to the private signing RPC for the hub account named by the Base lobby. Keep that endpoint out of the browser, Worker bindings and agent MCP configuration. For ZK tables the same machine needs the SP1 prover described in `prover/README.md`.
 
 The operator discovers funded matches from confirmed Base history and replays each terminal stream from its configured relay. A Smithers settlement flow generates the selected proof, sends the exact settlement transaction from the hub, and checks the recorded commitment on Base. Its journal lives in ARCADE_DATA_DIR. Use `bun run operator --once` to reconcile once. Regular operation also reconciles games that finished while the operator was down.
+
+### Mac role signers
+
+The local signer uses one encrypted Web3 V3 keystore per role. Keep the directory `~/.tevm-games/operations` owned by the operating user with mode `0700`. Put the keys in `deployer.json` and `hub.json` with mode `0600`. The two accounts must be distinct. The executable `wallet-password` in that directory must have mode `0700`, accept exactly one argument (`hub` or `deployer`), and supply that role's password on stdout. An absolute `passwordBinary` in the private policy can select another owner-only helper. The signer unlocks the selected key for each authorized transaction, independently checks its address, then clears the key buffer.
+
+Create an owner-only `hub-policy.json` with this shape, replacing the placeholders with the deployed public addresses and your trusted Base RPC.
+
+```json
+{"account":"<hub address>","lobby":"<GameLobby address>","rpc":"<Base HTTPS RPC>","gasCap":"2000000","gasPriceCap":"5000000000"}
+```
+
+Create an owner-only `deployer-policy.json` containing the deployer address, the same RPC and an `approvals` list. From the reviewed deployment plan, copy each `steps[].nonce` and `steps[].dataHash` to `nonce` and `initCodeHash` respectively. Each approval permits exactly one full constructor payload at that nonce. The gas cap defaults to 7 million units for deployments or 2 million for settlements. The gas price cap defaults to 5 gwei, expressed in wei. Base can charge additional L1 data fees.
+
+```json
+{"account":"<deployer address>","rpc":"<Base HTTPS RPC>","approvals":[{"nonce":"0","initCodeHash":"<keccak256 of full constructor data>"}]}
+```
+
+Start the selected signer on the Mac with `node --import=vibelang/register agent/role-signer.mjs hub` or `node --import=vibelang/register agent/role-signer.mjs deployer`. It writes its random, per-process loopback endpoint to an owner-only `hub-rpc` or `deployer-rpc` file in the operations directory. Supply that file's contents privately to `ARCADE_OPERATOR_RPC` or `ARCADE_DEPLOY_RPC` in the corresponding local process. A graceful stop removes the endpoint file. After an unclean exit, confirm that process has exited before removing its stale endpoint file and restarting. Stop the deployer signer when its plan finishes.
+
+The hub can submit zero-value `settle` calls only to the configured Base lobby, after verifying its on-chain hub address. Both roles check the Base chain ID, pending nonce, gas estimate and gas price before unlocking. One in-flight send is allowed per signer process. Browser requests are refused. Only a trusted process that can read the endpoint file should have access to it. A trusted Base RPC is required for estimates, nonces and broadcast. Settlement fees stay credited to the hub in GameLobby until withdrawn through a separate operator action.
