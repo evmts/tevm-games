@@ -15,7 +15,7 @@ import WebKit
             case .unwrap(let amount): quickActions.append("unwrap "+amount)
             case .revoke(_,let who):quickActions.append("revoke "+who)
             }
-        },transfer:{_,_,_ in launches += 1})
+        },external:{url in quickActions.append(url.absoluteString)},transfer:{_,_,_ in launches += 1})
         window.contentView=arcade.web;window.center();NSApp.activate();window.makeKeyAndOrderFront(nil)
         Task{@MainActor in
             do{
@@ -88,8 +88,22 @@ import WebKit
                 NSApp.activate();window.makeKeyAndOrderFront(nil);window.makeFirstResponder(arcade.web)
                 try await Task.sleep(nanoseconds:300_000_000)
                 let token="0x0000000000000000000000000000000000000002",spender="0x0000000000000000000000000000000000000003"
-                for (path,expected) in [("send","send"),("wrap?amount=0.1","wrap 0.1"),("unwrap?amount=0.1","unwrap 0.1"),("revoke?token="+token+"&spender="+spender,"revoke "+spender)] {
-                    _=try await arcade.web.callAsyncJavaScript("const link=document.getElementById('native-gesture-probe');link.href='tevm-arcade://'+path;link.focus();return true",arguments:["path":path],in:nil,contentWorld:.page)
+                let swap="https://app.uniswap.org/swap?chain=base&inputCurrency=ETH&outputCurrency="+token
+                let aave="https://app.aave.com/reserve-overview/?underlyingAsset="+token+"&marketName=proto_base_v3"
+                let bridges=["https://superbridge.app/base","https://www.base.org/names","https://www.base.org/name/test","https://www.coinbase.com/buy"]
+                let liquidity="https://app.uniswap.org/positions/create/v3?chain=base&currencyA=ETH&currencyB="+token
+                let external=[swap,aave,liquidity]+bridges
+                let native=[("tevm-arcade://send","send"),("tevm-arcade://wrap?amount=0.1","wrap 0.1"),("tevm-arcade://unwrap?amount=0.1","unwrap 0.1"),("tevm-arcade://revoke?token="+token+"&spender="+spender,"revoke "+spender)]
+                for (url,expected) in native+external.map({($0,$0)}) {
+                    _=try await arcade.web.callAsyncJavaScript("""
+                       const link=document.getElementById('native-gesture-probe');link.href=url;
+                       link.target=url.startsWith("https:")?"_blank":"_self";link.rel="noopener noreferrer";link.focus();
+                       if(url.startsWith("https:")) {
+                           // Attempt a second, programmatic allowlisted navigation during the real key event.
+                           link.onclick=()=>{const other=document.createElement("a");other.href="https://www.base.org/name/injected";other.click()};
+                       }
+                       return true;
+                       """,arguments:["url":url],in:nil,contentWorld:.page)
                     for kind in [NSEvent.EventType.keyDown,.keyUp] {
                         let key=NSEvent.keyEvent(with:kind,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36)!
                         NSApp.postEvent(key,atStart:false)
@@ -100,11 +114,17 @@ import WebKit
                     guard quickActions==[expected] else {throw NSError(domain:"User-activated wallet handoff missing",code:4)}
                     quickActions.removeAll()
                 }
+                guard arcade.web.url?.scheme=="tevm-game",arcade.web.url?.host=="local" else{throw NSError(domain:"Remote content entered native wallet webview",code:9)}
+                for bad in ["https://app.uniswap.org.attacker.invalid/swap","https://www.base.org/names?redirect=https://example.com","https://www.coinbase.com:99/buy","http://superbridge.app/base","https://www.base.org/name/%2Foutside","https://example.com@www.base.org/names",swap+"&callback=https://example.com"] {
+                    guard !ArcadeView.officialLink(URL(string:bad)!) else{throw NSError(domain:"Invalid official link accepted",code:10)}
+                }
                 for bad in ["wrap?amount=1&to="+spender,"unwrap?amount=-1","revoke?token="+token+"&spender="+spender+"&amount=1","revoke?token="+token+"&token="+token] {
                     guard NativeUtility(URL(string:"tevm-arcade://"+bad)!)==nil else{throw NSError(domain:"Forbidden utility fields accepted",code:8)}
                 }
                 guard ArcadeView.transferIntent(URL(string:"tevm-arcade://transfer?asset=BTC&recipient=0x0000000000000000000000000000000000000001&amount=1")!)==nil else{throw NSError(domain:"Unknown asset accepted",code:3)}
-                print("PASS offline local WebKit game, changed raylib pixels, isolated signing and backup, blocked scripted handoff, and native keyboard wallet handoff.")
+                _=try await evaluate("location.hash='#/';true")
+                try await wait("!!document.querySelector('a[href=\"tevm-arcade://wallet\"]') && !!document.querySelector('#hm-search') && !document.querySelector('a[href=\"#/welcome\"]')")
+                print("PASS offline local WebKit game, changed raylib pixels, isolated signing and backup, blocked scripted handoff, native keyboard wallet handoff, native home, and official external browser destinations.")
                 exit(0)
             }catch{FileHandle.standardError.write(Data((String(describing:error)+" "+((error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? "")+"\n").utf8));exit(1)}
         }
