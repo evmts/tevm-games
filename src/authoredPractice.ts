@@ -58,9 +58,12 @@ export async function practiceSession(id: string) {
     async play(seat: number, input: string) {
       if (result || (seat !== 0 && seat !== 1) || moves.length >= MAX_MOVES || !movePattern.test(input)) throw new Error("Enter move bytes for an active seat.")
       const move = { seat, data: input.toLowerCase() as Hex }
-      const next = await ruleRuntime.runPromise(stateAfter(rules, { state, ...move }))
+      const priorState = state
+      const priorTurn = moves.length
+      const next = await ruleRuntime.runPromise(stateAfter(rules, { state:priorState, ...move }))
       const outcome = await ruleRuntime.runPromise(resultOf(rules,next))
       const board = await project(next)
+      if (state!==priorState || moves.length!==priorTurn) throw new Error("The table changed before this move was accepted.")
       store(key, JSON.stringify([...moves,move]))
       moves.push(move)
       state = next

@@ -1,0 +1,60 @@
+import {UiSchema} from "@effect/ui"
+import {Html} from "@effect/ui/html"
+
+schema Choice {value:string;label:string}
+schema Field {key:string;label:string;value:string;placeholder:string;options:ReadonlyArray<Choice>}
+schema Pick {id:string;label:string;group:string;offline:boolean}
+schema Line {label:string;value:string}
+schema ChatAction {name:string;index:string}
+schema Turn {id:string;text:string;answer:string;status:string;actions:ReadonlyArray<ChatAction>}
+export schema Screen {
+  tab:string;query:string;selected:number;connected:boolean;busy:boolean;error:string;title:string;mode:string;
+  picks:ReadonlyArray<Pick>;fields:ReadonlyArray<Field>;lines:ReadonlyArray<Line>;route:string;target:string;
+  confirmLabel:string;phase:string;client:string;attach:string;turns:ReadonlyArray<Turn>;chatBusy:boolean;chatError:string;
+}
+export const initial:Screen = {tab:"find",query:"",selected:0,connected:true,busy:false,error:"",title:"",mode:"",picks:[],fields:[],lines:[],route:"",target:"",
+  confirmLabel:"",phase:"unpaired",client:"",attach:"",turns:[],chatBusy:false,chatError:""}
+export const Msg=UiSchema.TaggedEnum({Changed:{screen:Screen}})
+export const Palette=Html.component({name:"ArcadeCommands",model:Screen,message:Msg}).make({
+  init:()=>initial,
+  update:{Changed:($,{screen})=>$.set(screen)},
+  view:(h,s)=>{
+    const button=(action:string,label:string)=>h.button.attr("type","button").attr("data-ac",action).children(label)
+    const online=s.connected ? []:[h.span.class("ac-offline").children("Offline")]
+    const tools=h.header.class("ac-head").children(h.h2.attr("id","ac-title").children("Arcade commands"),...online,button("close","Close"))
+    const tabs=h.nav.class("ac-tabs").attr("aria-label","Command views").children(
+      h.button.attr("type","button").attr("data-ac","find").attr("aria-pressed",s.tab!=="chat"?"true":"false").children("Commands"),
+      h.button.attr("type","button").attr("data-ac","chat").attr("aria-pressed",s.tab==="chat"?"true":"false").children("Agent chat"))
+    const notes=[...(s.error?[h.p.class("ac-error").attr("role","alert").children(s.error)]:[]),
+      ...(s.busy?[h.p.attr("role","status").children("Working…")]:[])]
+    if(s.tab==="chat") return h.div.class("ac-panel").children(tools,tabs,h.section.class("ac-chat").children(
+      ...(s.phase==="unpaired"?[button("pair","Connect an agent")]:[]),
+      ...(s.phase==="pairing"?[h.p.children("Run this command in your agent’s terminal."),h.pre.class("ac-attach").children(s.attach),button("copy-pair","Copy attach command"),button("revoke","Cancel pairing")]:[]),
+      ...(s.phase==="claimed"?[h.h3.children("Connect "+s.client),h.form.attr("data-ac-form","approve").children(h.label.children("Six-digit code from your agent",h.input.attr("name","code").attr("inputmode","numeric").attr("autocomplete","off").attr("maxlength","6").attr("pattern","[0-9]{6}").attr("required","")),h.button.attr("type","submit").children("Approve connection")),button("revoke","Reject connection")]:[]),
+      ...(s.phase==="paired"?[h.div.class("ac-agent").children(h.strong.children(s.client||"Connected agent"),button("revoke","Disconnect agent"))]:[]),
+      h.div.class("ac-turns").attr("role","log").attr("aria-label","Conversation").children(...s.turns.map(t=>h.article.children(
+        h.strong.children("You"),h.p.children(t.text),...(t.answer?[h.strong.children(s.client||"Agent"),h.p.children(t.answer)]:[]),
+        h.small.children(t.status),...(["queued","pending","working"].includes(t.status)?[h.button.attr("type","button").attr("data-cancel",t.id).children("Cancel message")]:[]),
+        ...t.actions.map(a=>h.button.attr("type","button").attr("data-suggestion",a.index).children(a.name))))),
+      h.form.attr("data-ac-form","send").class("ac-compose").children(h.label.children("Message your agent",h.textarea.attr("name","message").attr("rows","2").attr("maxlength","4000").attr("required","")),h.button.attr("type","submit").children("Send")),
+      ...(s.chatBusy?[h.p.attr("role","status").children("Working…")]:[]),...(s.chatError?[h.p.class("ac-error").attr("role","alert").children(s.chatError),button("refresh-chat","Try again")]:[]),...notes))
+    if(s.tab==="find") return h.div.class("ac-panel").children(tools,tabs,h.div.class("ac-body").children(
+      h.label.attr("for","arcade-command-search").children("Find a command"),
+      h.input.attr("id","arcade-command-search").attr("role","combobox").attr("aria-autocomplete","list").attr("aria-expanded","true")
+        .attr("aria-controls","ac-options").attr("aria-activedescendant",s.picks.length?"ac-option-"+s.selected:"")
+        .attr("type","search").attr("autocomplete","off").attr("placeholder","Search commands or type /").value(s.query),
+      h.div.class("ac-options").attr("id","ac-options").attr("role","listbox").attr("aria-label","Commands").children(...s.picks.map((p,i)=>
+        h.button.attr("type","button").attr("role","option").attr("tabindex","-1").attr("aria-selected",i===s.selected?"true":"false")
+          .attr("id","ac-option-"+i).attr("data-pick",p.id).children(h.span.children(p.label),h.small.children(!s.connected&&!p.offline?"Online · "+p.group:p.group)))),
+      ...(!s.picks.length && s.query.startsWith("/")?[h.p.attr("role","status").children("No matching commands.")]:[]),
+      ...(s.query.trim() && !s.query.startsWith("/")?[button("ask","Ask agent")]:[]),...notes))
+    if(s.tab==="edit") return h.div.class("ac-panel").children(tools,tabs,h.section.class("ac-body").children(
+      button("find","Back"),h.h3.children(s.title),h.form.attr("data-ac-form","run").class("ac-fields").children(
+        ...s.fields.map(f=>h.label.children(f.label,...(f.options.length?[h.select.attr("name",f.key).attr("data-field",f.key).value(f.value).children(...f.options.map(o=>h.option.attr("value",o.value).children(o.label)))]:[
+          h.input.attr("type","text").attr("name",f.key).attr("data-field",f.key).attr("maxlength",f.key==="data"?"2050":"240").attr("placeholder",f.placeholder).value(f.value)]))),
+        ...(s.target?[h.a.class("ac-link").attr("href",s.target).children("Open in native wallet")]:[h.button.attr("type","submit").children(s.mode==="review"?"Review":s.mode==="navigate"?"Open":"Run")])),...notes))
+    return h.div.class("ac-panel").children(tools,tabs,h.section.class("ac-body").children(button("find","Back"),h.h3.attr("tabindex","-1").attr("id","ac-result-title").children(s.title),
+      h.dl.class("ac-result").children(...s.lines.map(l=>h.div.children(h.dt.children(l.label),h.dd.children(l.value)))),
+      ...(s.confirmLabel?[button("confirm-move",s.confirmLabel)]:[]),...(s.route?[h.a.class("ac-link").attr("data-ac","follow").attr("href",s.route).children(s.mode==="review"?"Continue to review":"Open in app")]:[]),...notes))
+  }
+})

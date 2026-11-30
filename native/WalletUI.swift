@@ -1,8 +1,19 @@
 import AppKit
+import WebKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
 @MainActor final class WalletApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let assets: URL?
+    private let webDataStore: WKWebsiteDataStore?
+    private let openWallet: @MainActor () throws -> WalletCore
+    init(assets:URL? = Bundle.main.resourceURL?.appendingPathComponent("GameWeb"),webDataStore:WKWebsiteDataStore? = nil,openWallet:@escaping @MainActor () throws -> WalletCore = {try WalletCore()}) {
+        self.assets=assets
+        self.webDataStore=webDataStore
+        self.openWallet=openWallet
+        super.init()
+    }
+
     private var window: NSWindow!
     private let stack = NSStackView()
     private var wallet: WalletCore!
@@ -13,7 +24,7 @@ import CoreImage.CIFilterBuiltins
     private let tabs = NSSegmentedControl(labels:["Wallet","Games","Utilities"],trackingMode:.selectOne,target:nil,action:nil)
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        do { wallet = try WalletCore() }
+        do { wallet = try openWallet() }
         catch { NSAlert(error:error).runModal(); NSApp.terminate(nil); return }
         window = NSWindow(contentRect:NSRect(x:0,y:0,width:880,height:690),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.title = "Tevm Arcade"
@@ -25,6 +36,11 @@ import CoreImage.CIFilterBuiltins
         let item = NSMenuItem(); item.submenu=appMenu;menu.addItem(item)
         let edit=NSMenu(); for (name,action,key) in [("Cut","cut:","x"),("Copy","copy:","c"),("Paste","paste:","v"),("Select All","selectAll:","a")] {edit.addItem(withTitle:name,action:Selector(action),keyEquivalent:key)}
         let editItem=NSMenuItem(title:"Edit",action:nil,keyEquivalent:"");editItem.submenu=edit;menu.addItem(editItem)
+        let viewMenu=NSMenu(title:"View")
+        let commands=viewMenu.addItem(withTitle:"Commands…",action:#selector(openCommands),keyEquivalent:"k")
+        commands.keyEquivalentModifierMask = [.command]
+        commands.target=self
+        let viewItem=NSMenuItem(title:"View",action:nil,keyEquivalent:"");viewItem.submenu=viewMenu;menu.addItem(viewItem)
         NSApp.mainMenu=menu
         tabs.target=self;tabs.action = #selector(showTab);tabs.selectedSegment=0
         let container=NSStackView();container.orientation = .vertical;container.alignment = .leading;container.spacing=24
@@ -45,18 +61,25 @@ import CoreImage.CIFilterBuiltins
         let b=NSButton(title:name,target:self,action:action);b.bezelStyle = .rounded;actionable.append(b);return b
     }
     private func row(_ views:[NSView])->NSStackView { let r=NSStackView(views:views);r.orientation = .horizontal;r.spacing=8;return r }
-    @objc private func showTab() {
+    @objc private func openCommands() {
+        guard !busy,NSApp.modalWindow==nil,window.attachedSheet==nil else{return}
+        if tabs.selectedSegment==0 {
+            tabs.selectedSegment=2
+            renderTab(openingCommands:true)
+        } else {gameView?.showCommands()}
+        if let web=gameView?.web {window.makeFirstResponder(web)}
+    }
+    @objc private func showTab() {renderTab(openingCommands:false)}
+    private func renderTab(openingCommands:Bool) {
         guard !busy else { return }
         for view in stack.arrangedSubviews { stack.removeArrangedSubview(view);view.removeFromSuperview() }
         actionable.removeAll()
         switch tabs.selectedSegment {
         case 1, 2:
-            if gameView==nil, let base=Bundle.main.resourceURL {
-                gameView=ArcadeView(assets:base.appendingPathComponent("GameWeb"),navigateWallet:{[weak self] destination in
+            if gameView==nil, let assets {
+                gameView=ArcadeView(assets:assets,dataStore:webDataStore,navigateWallet:{[weak self] destination in
                     guard let self,!self.busy else{return};self.tabs.selectedSegment=0;self.showTab()
-                    guard (try? self.wallet.address()) != nil else{return}
-                    if destination=="receive" {self.receive()}
-                    if destination=="send" {self.sendTransfer()}
+                    self.performWalletAction(destination)
                 },utility:{[weak self] action in
                     guard let self,!self.busy else{return}
                     self.tabs.selectedSegment=0;self.showTab()
@@ -77,7 +100,8 @@ import CoreImage.CIFilterBuiltins
                 stack.addArrangedSubview(gameView.web)
                 gameView.web.widthAnchor.constraint(equalTo:window.contentView!.widthAnchor,constant:-60).isActive=true
                 gameView.web.heightAnchor.constraint(equalTo:window.contentView!.heightAnchor,constant:-150).isActive=true
-                gameView.show(path:tabs.selectedSegment==1 ? "#/games" : "#/")
+                if openingCommands {gameView.showCommands()}
+                else {gameView.show(path:tabs.selectedSegment==1 ? "#/games" : "#/")}
             }
         default:
             stack.addArrangedSubview(label("Base wallet",size:30))
@@ -90,6 +114,30 @@ import CoreImage.CIFilterBuiltins
             } catch { stack.addArrangedSubview(label(error.localizedDescription)) }
         }
         status=label("",muted:true);stack.addArrangedSubview(status)
+    }
+    private func performWalletAction(_ action:String) {
+        guard action != "wallet" else{return}
+        do{
+            let exists=try wallet.address() != nil
+            if ["create","import","restore"].contains(action) {
+                guard !exists else{status.stringValue="A player wallet already exists.";return}
+                switch action {
+                case "create": if dialog("Create a player wallet?","The private key will be stored in this Mac’s Keychain.",accept:"Create wallet"){create()}
+                case "import":importKey()
+                default:restore()
+                }
+                return
+            }
+            guard exists else{status.stringValue="Create or restore a player wallet first.";return}
+            switch action {
+            case "receive":receive()
+            case "send":sendTransfer()
+            case "copy":copyAddress()
+            case "balances":refresh()
+            case "backup":backup()
+            default:break
+            }
+        } catch {status.stringValue=error.localizedDescription}
     }
     private func lock(_ value:Bool) { busy=value;tabs.isEnabled = !value;actionable.forEach{$0.isEnabled = !value} }
     @objc private func receive() {
@@ -184,6 +232,7 @@ import CoreImage.CIFilterBuiltins
         }
     }
 }
+#if !NATIVE_APP_TESTS
 @main struct ArcadeMain {
     @MainActor static func main(){
         let app=NSApplication.shared;app.setActivationPolicy(.regular)
@@ -191,3 +240,4 @@ import CoreImage.CIFilterBuiltins
         withExtendedLifetime(delegate) {app.run()}
     }
 }
+#endif

@@ -4,6 +4,8 @@ Base Arcade brings 20 Base utilities and two games together on the web and Mac. 
 
 Games use Zig rules compiled to WebAssembly and a Zig/raylib board. The web client caches practice games for offline play. VibeLang powers the Effect UI shell, channel replay, lobby access and Smithers workflows.
 
+Press **⌘K** (Ctrl-K on Windows or Linux) for all utilities, games and wallet actions. Type a slash command or pair your own Claude Code, Codex or ACP agent to ask a question. [Command-K and agent setup](docs/command-k.md)
+
 ## Run locally
 
 ```sh

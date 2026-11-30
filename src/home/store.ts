@@ -235,7 +235,7 @@ export class HomeStore {
     previous?.resolve(null)
     if (this.disposed) return Promise.resolve(null)
     const before = this.rev
-    this.dispatch(intent)
+    this.applyIntent(intent)
     // Every press gets an answer, even one that changed nothing.
     if (intent.kind !== "sync" && this.rev === before) this.bump()
     if (this.rev > afterRev) return Promise.resolve(this.snapshot())
@@ -259,7 +259,7 @@ export class HomeStore {
 
   // ---- Intents ------------------------------------------------------------
 
-  private dispatch(intent: Intent): void {
+  applyIntent(intent: Intent): void {
     switch (intent.kind) {
       case "sync":
         return

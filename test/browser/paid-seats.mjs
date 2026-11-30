@@ -47,7 +47,7 @@ async function walletPage(browser,account,call) {
   return {page,button,requests,failures,mining}
 }
 
-export async function verifyPaidSeats({config,call,account}) {
+export async function verifyPaidSeats({config,call,account,peerAccount}) {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "@playwright/test")
   const data = await mkdtemp(join(tmpdir(),"arcade-seat-browser-"))
   const server = await serve(config,data)
@@ -100,6 +100,35 @@ export async function verifyPaidSeats({config,call,account}) {
     await page.getByRole("button",{name:/^Withdraw /}).click()
     await page.getByText("Credit withdrawn.",{exact:true}).waitFor()
     assert.equal(requests.filter(m=>m==="eth_sendTransaction").length,sent+2)
+
+    // Only the click confirming the reviewed move may reach the live seat's signer.
+    await create("Lines")
+    await page.getByText("Live, seat 0",{exact:true}).waitFor()
+    const peer=await walletPage(browser,peerAccount,call)
+    await peer.page.goto(new URL("/#/games",url).href)
+    const match=await page.evaluate(()=>JSON.parse(localStorage.getItem("arcade.seat")).matchId)
+    await peer.page.getByRole("button",{name:/^Join Lines table/}).first().waitFor()
+    await peer.page.keyboard.press("Control+k")
+    const choices=peer.page.getByRole("dialog",{name:"Arcade commands"}),lookup=choices.getByRole("combobox")
+    await lookup.fill("/join "+match);await lookup.press("Enter")
+    await choices.getByRole("button",{name:"Review",exact:true}).click()
+    await peer.page.getByRole("button",{name:/Confirm and pay/}).click()
+    await peer.page.getByText("Live, seat 1",{exact:true}).waitFor()
+    await page.locator("[data-move='0']").waitFor()
+    const signed=()=>requests.filter(m=>m==="eth_signTypedData_v4").length
+    const before=signed()
+    await page.keyboard.press("Control+k")
+    const dialog=page.getByRole("dialog",{name:"Arcade commands"})
+    const search=dialog.getByRole("combobox",{name:"Find a command"})
+    await search.fill("/move 0");await search.press("Enter")
+    await dialog.getByRole("button",{name:"Run",exact:true}).click()
+    const sign=dialog.getByRole("button",{name:"Sign move 0"})
+    await sign.waitFor()
+    assert.equal(signed(),before)
+    await sign.click()
+    await dialog.getByRole("heading",{name:"Live move",exact:true}).waitFor()
+    assert.equal(signed(),before+1)
+    await peer.page.locator("[data-move='1']").waitFor()
   } finally {
     await browser.close()
     await server.close()

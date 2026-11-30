@@ -1,5 +1,5 @@
 import { BrowserHost } from "@effect/ui/html"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Scope } from "effect"
 import { browserPlatform } from "./platform.ts"
 import { installStore } from "./runtime.ts"
 import { watchStages } from "./stage/host.ts"
@@ -9,6 +9,8 @@ import { Arcade } from "./ui/Arcade.vibe"
 import { connect } from "./wire.ts"
 
 const root = document.getElementById("root")!
+const commands = import("./commands/palette.ts").then(({mountCommands})=>mountCommands())
+void commands.catch(() => { /* The arcade remains usable if the palette chunk failed to load. */ })
 const game = new URL(location.href).searchParams.get("game")
 const gameSurface = () => !!game || location.hash === "#/games" || location.hash.startsWith("#/games/")
 const launchedGameSurface = gameSurface()
@@ -20,13 +22,14 @@ try {
     // An authored game needs only its cached module and the bundled interpreter, so it opens offline.
     const theme = browserPlatform.readStorage("arcade.theme")
     if (theme === "dark" || theme === "light") browserPlatform.applyTheme(theme)
-    const { loadPractice } = await import("./authoredPractice.ts")
-    const { Authored } = await import("./ui/Authored.vibe")
+    const { loadPractice, currentPractice } = await import("./authoredPractice.ts")
+    const { Authored, AuthoredMessage } = await import("./ui/Authored.vibe")
     await loadPractice(game)
     root.replaceChildren()
     // Draws the board the game's module projects. The renderer loads only when a scene exists.
     watchStages(root)
-    Effect.runFork(Layer.launch(BrowserHost.mount(Authored, {}, root)))
+    const mounted=await Effect.runPromise(Scope.provide(Scope.makeUnsafe())(BrowserHost.mountEffect(Authored,{},root)))
+    window.addEventListener("arcade:authored-updated",()=>mounted.send(AuthoredMessage.Accepted({game:currentPractice().view()})))
   } else if (launchedGameSurface) {
     const store = new ArcadeStore(await connect(), browserPlatform)
     installStore(store)
@@ -34,6 +37,12 @@ try {
     watchStages(root)
     const practice = location.hash.match(/^#\/games\/(lines|takeaway)$/)?.[1]
     const opening = store.start()
+    const section=location.hash.match(/^#\/games\/(create|play)$/)?.[1]
+    if (section==="create" || section==="play") store.dispatch({...SYNC,kind:"navigate",route:section})
+    window.addEventListener("hashchange",()=>{
+      const next=location.hash.match(/^#\/games\/(create|play)$/)?.[1]
+      if(next==="create"||next==="play") store.dispatch({...SYNC,kind:"navigate",route:next})
+    })
     if (practice === "lines" || practice === "takeaway") {
       history.replaceState(history.state,"","#/games")
       const current=store.snapshot().table

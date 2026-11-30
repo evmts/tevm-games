@@ -1,0 +1,19 @@
+.ac-trigger,#arcade-commands{font:inherit;color:var(--ink,CanvasText)}
+.ac-trigger{position:fixed;z-index:30;right:max(1rem,env(safe-area-inset-right));bottom:max(1rem,env(safe-area-inset-bottom));display:flex;align-items:center;gap:.65rem;border:1px solid var(--line,#6668);border-radius:999px;padding:.6rem .85rem;background:var(--panel,Canvas);color:var(--ink,CanvasText);box-shadow:0 2px 12px #0002;cursor:pointer}
+.ac-trigger kbd{font:.8rem ui-monospace,monospace;opacity:.7}
+#arcade-commands{padding:0;border:1px solid var(--line,#7778);border-radius:14px;background:var(--panel,Canvas);width:min(38rem,calc(100vw - 2rem));max-height:min(76dvh,45rem);overflow:auto;box-shadow:0 14px 60px #0004}
+#arcade-commands::backdrop{background:#18181880}
+.ac-panel{padding:1.1rem;display:grid;gap:.8rem;background:var(--panel,Canvas);color:var(--ink,CanvasText)}
+.ac-panel p,.ac-panel h2,.ac-panel h3,.ac-panel dl,.ac-panel dd{margin:0}
+.ac-head,.ac-tabs,.ac-agent,.ac-options button{display:flex;align-items:center;gap:.7rem}
+.ac-head h2{font-size:1.08rem;margin-right:auto}.ac-body,.ac-chat,.ac-fields,.ac-chat form,.ac-compose,.ac-turns,.ac-fields label{display:grid;gap:.65rem}
+.ac-panel button,.ac-panel .ac-link{font:inherit;color:inherit;padding:.45rem .7rem;border:1px solid var(--line,#8887);border-radius:7px;background:transparent;cursor:pointer;width:fit-content}
+.ac-panel button:focus-visible,.ac-panel a:focus-visible,.ac-trigger:focus-visible,.ac-panel input:focus-visible,.ac-panel textarea:focus-visible,.ac-panel select:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.ac-panel input,.ac-panel textarea,.ac-panel select{color:inherit;background:transparent;border:1px solid var(--line,#7779);border-radius:7px;padding:.65rem;font:inherit;box-sizing:border-box;width:100%}
+.ac-tabs button[aria-pressed=true],.ac-options button[aria-selected=true]{background:color-mix(in srgb,currentColor 12%,transparent)}
+.ac-options{overflow:auto;max-height:42dvh;border-block:1px solid var(--line,#7776)}
+.ac-options button{width:100%;justify-content:space-between;text-align:left;border:0;border-radius:0;padding:.65rem}
+.ac-options small,.ac-offline,.ac-turns small{opacity:.72}.ac-result div{padding:.45rem 0;border-bottom:1px solid var(--line,#8885)}
+.ac-result dt,.ac-fields label,.ac-chat label{font-weight:600}.ac-result dd,.ac-turns p,.ac-chat pre{overflow-wrap:anywhere;white-space:pre-wrap}.ac-error{color:var(--danger,CanvasText);font-weight:600}
+.ac-chat article{display:grid;gap:.35rem;padding-block:.6rem;border-bottom:1px solid var(--line,#8885)}.ac-link{text-decoration:underline}.ac-attach{max-height:8rem;overflow:auto}
+@media(max-width:600px){#arcade-commands{width:calc(100vw - 1rem);max-height:86dvh}.ac-panel{padding:.8rem}.ac-trigger{bottom:max(.65rem,env(safe-area-inset-bottom));right:.65rem}.ac-trigger kbd{display:none}.ac-options button{min-height:44px}}

@@ -393,7 +393,7 @@ export class ArcadeStore {
     )
   }
 
-  private async refreshLobbies(): Promise<void> {
+  async refreshLobbies(): Promise<void> {
     const request = ++this.lobbyRequest
     this.lobbies = { ...this.lobbies, phase: "loading", error: null }
     this.commit()
@@ -592,14 +592,14 @@ export class ArcadeStore {
     this.commit()
   }
 
-  private startPractice(game: GameKind, moves: Table["local"] = []): void {
+  async startPractice(game: GameKind, moves: Table["local"] = []): Promise<void> {
     if (this.liveInProgress()) {
       this.notice = "Leave your live table before starting practice."
       return
     }
     const table = this.newTable(game, null)
     this.route = "play"
-    void (async () => {
+    await (async () => {
       try {
         const initial = await this.port.engine.initial(game)
         if (this.table !== table) return
@@ -692,7 +692,7 @@ export class ArcadeStore {
     this.commit()
   }
 
-  private async playMove(move: number): Promise<void> {
+  async playMove(move: number): Promise<void> {
     const table = this.table
     if (table === null || table.phase !== "playing" || table.busy || table.pending !== null) return
     const base = table.head

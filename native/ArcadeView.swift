@@ -22,6 +22,7 @@ enum NativeUtility {
 
 @MainActor final class ArcadeView: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
     private let assets: URL
+    private var loading: WKNavigation?
     private var gestureAt = Date.distantPast
     private var monitor: Any?
     private let transfer: (String,String,String)->Void
@@ -68,9 +69,25 @@ enum NativeUtility {
         }
     }
     deinit {if let monitor {NSEvent.removeMonitor(monitor)}}
-    func show(path:String) {
-        web.load(URLRequest(url:URL(string:"tevm-game://local/"+path)!))
+    func showCommands() {
+        guard let url=web.url,url.scheme=="tevm-game",url.host=="local",loading==nil,!web.isLoading else {
+            show(path:"#/commands")
+            return
+        }
+        // WebKit can finish the HTML navigation before the asynchronous app bundle mounts.
+        // A cold route persists until the palette is ready; a warm view preserves its game.
+        web.evaluateJavaScript("""
+          window.dispatchEvent(new Event('arcade:commands'));
+          if (!document.querySelector('#arcade-commands[open]')) location.hash='#/commands';
+          """)
     }
+
+    func show(path:String) {
+        loading=web.load(URLRequest(url:URL(string:"tevm-game://local/"+path)!))
+    }
+    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {if loading===navigation {loading=nil}}
+    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {if loading===navigation {loading=nil}}
+    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {if loading===navigation {loading=nil}}
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
         guard let url=action.request.url else{decisionHandler(.cancel);return}
         if url.scheme=="tevm-game",url.host=="local" {decisionHandler(.allow);return}
@@ -81,10 +98,11 @@ enum NativeUtility {
         webView.callAsyncJavaScript("return globalThis.consumeArcadeActivation(url)",arguments:["url":url.absoluteString],in:nil,in:activationWorld){[weak self] result in
             guard let self,case .success(let value)=result,value as? Bool==true,Date().timeIntervalSince(self.gestureAt)<1.5 else{return}
             self.gestureAt = .distantPast
-            if Self.officialLink(url) {self.external(url)}
-            else if let values=Self.transferIntent(url) {self.transfer(values.0,values.1,values.2)}
+            if Self.officialLink(url) {self.external(url);return}
+            webView.evaluateJavaScript("document.querySelector('#arcade-commands[open]')?.close()")
+            if let values=Self.transferIntent(url) {self.transfer(values.0,values.1,values.2)}
             else if let utility=NativeUtility(url){self.utility(utility)}
-            else if let host=url.host,["wallet","receive","send"].contains(host),url.absoluteString=="tevm-arcade://"+host {self.navigateWallet(host)}
+            else if let host=url.host,["wallet","receive","send","copy","balances","backup","create","import","restore"].contains(host),url.absoluteString=="tevm-arcade://"+host {self.navigateWallet(host)}
         }
     }
 

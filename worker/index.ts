@@ -1,3 +1,6 @@
+import companion from "../agent/companion.mjs?raw"
+import { conversationPath, routeConversation } from "./conversation-http.ts"
+export { ArcadeConversations } from "./conversation-store.ts"
 import { nativeReleaseResponse } from "./native-release.ts"
 import { DurableObject } from "cloudflare:workers"
 import { FetchHttpClient } from "effect/http"
@@ -9,6 +12,7 @@ import { durableObjectSql, toFetchHandler } from "../network/platform.ts"
 
 interface Environment {
   ASSETS: Fetcher
+  CONVERSATIONS: DurableObjectNamespace
   MATCHES: DurableObjectNamespace
   NETWORK: string
 }
@@ -29,6 +33,8 @@ export class GameHub extends DurableObject<Environment> {
 export default {
   async fetch(request: Request, env: Environment) {
     const path = new URL(request.url).pathname
+    if(path==="/downloads/base-arcade-agent.mjs" && ["GET","HEAD"].includes(request.method)) return new Response(request.method==="HEAD"?null:companion,{headers:{"content-type":"text/javascript; charset=utf-8","content-disposition":"attachment; filename=base-arcade-agent.mjs","cache-control":"no-cache","x-content-type-options":"nosniff"}})
+    if (conversationPath(path)) return routeConversation(request, env.CONVERSATIONS)
     const release = nativeReleaseResponse(path,request.method)
     if (release) return release
     if (path === "/api/network") return env.NETWORK ? new Response(env.NETWORK, {

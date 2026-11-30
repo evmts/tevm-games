@@ -330,7 +330,7 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   if (process.env.ARCADE_BROWSER_SEATS === "1") {
     t.diagnostic("Recovering paid seats in Chromium across a pending charge and reload")
     const { verifyPaidSeats, verifyAuthoredMatch } = await import("./browser/paid-seats.mjs")
-    await verifyPaidSeats({config,call,account:accounts[6]})
+    await verifyPaidSeats({config,call,account:accounts[6],peerAccount:accounts[9]})
     await verifyAuthoredMatch({config,call,accounts:[accounts[7],accounts[8]],game:custom,
       authorData:directory,relay:process.env.ARCADE_RELAY_URL})
   }

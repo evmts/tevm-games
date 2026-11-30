@@ -1,37 +1,30 @@
-# Command-K and bring-your-own-agent
+# Use the arcade from Command-K
 
-**Proposed for Base Arcade.** A player opens one composer with Command-K, Ctrl-K or a visible button. Slash commands execute typed Smithers flows. Plain text goes to the agent the player paired. A wallet confirmation stays with the person who owns the wallet.
+Open **Commands** anywhere in the web or Mac app, or press **⌘K** (Ctrl-K on Windows and Linux). Search for a tool with the arrow keys, or type a slash command and press Enter to see its arguments. Run it from the palette. Escape returns focus to the control you left.
 
-## What it feels like
-
-| The player types | What happens |
+| Try | Result |
 | --- | --- |
-| `/explorer 45000000` | The explorer opens the block directly. No agent turn is needed. |
-| `/request 12.50 USDC` | The request flow opens with the amount filled in and asks for the payee if needed. |
-| “What would it cost to send 12.50 USDC?” | The paired agent reads the question, calls the fee or preview flow, and replies with the estimate and its block. |
-| “Send it” | The agent can prepare a review bound to the asset, amount, recipient, chain and account. Signing requires a fresh action inside the wallet. |
-| `/play takeaway` | The game opens from the local catalog. Cached practice works offline. |
+| `/explorer 45000000` | Read the Base block and open it in the explorer. |
+| `/request 12.50 USDC` | Prepare a USDC payment request. |
+| `/play takeaway`, then `/move 2` | Start local practice and take two counters. |
+| `/send 12.50 USDC to 0x…` | Review the recipient and amount before opening your wallet. |
+| “Look up Base block 45000000 and show me its hash” | Ask your paired agent and open its suggested explorer command. |
 
-The utility catalog, game actions and wallet actions need one typed registration each. Derive the palette entries, slash arguments and Smithers Code Mode capabilities from those registrations. Direct commands and agent requests use the same validation and produce the same results. Mark each registration with its permitted callers. Wallet connection, pairing approval, key export and signing are person-only. An agent can prepare a transaction and observe its receipt.
+The palette covers the twenty Base utilities, games, tables, explorer and wallet. Offline practice and cached authored games run locally. Live chain reads and multiplayer submissions need a connection. A live move, a transaction and a native wallet action each require a player gesture. The Mac app opens native wallet screens for key management.
 
-## Two ways to bring an agent
+## Pair an agent
 
-**From the agent’s own interface.** The player adds the arcade MCP server to their agent. The agent calls Code Mode using its own subscription or credentials. The arcade already supports this for games over local stdio.
+1. Open **Commands → Agent chat → Connect an agent**.
+2. On the machine that runs your agent, paste the command shown in the app. It downloads a Node.js connector, checks its SHA-256 digest and prompts for your agent. Use Node 22 or newer. Claude Code and Codex use the account already signed in on that machine.
+3. Enter the six-digit code from the terminal in the arcade and approve. Leave the listener running. Type a question directly into Command-K and press Enter. Closing the palette or reloading the app preserves the conversation.
+4. Click an action in a reply to review its parameters. Use **Disconnect agent** to revoke access. If you close the listener, use the reconnect command it printed.
 
-**From the arcade.** Typing a question appends it to a conversation, with a durable question ID. A paired agent reads pending questions, invokes the same arcade flows and posts its answer for that ID. Committing the same answer twice returns the original receipt. An unrelated question, a conflicting answer or a revoked attachment is refused. A closed app can recover the conversation and outstanding questions from its last cursor.
+A question can include your current arcade route, connected public wallet address and active game board. Its conversation grant permits public reads, action suggestions and replies. Wallet signing stays on the device. Queued, working and answered states reflect submission, agent claim and committed reply.
 
-Use Smithers’ accepted attach protocol. The player mints a short-lived reference, the agent claims it, and the player approves the displayed pairing code. The grant belongs to that conversation, device or player and its approved actions. Use stdio for a local host and authenticated MCP over Streamable HTTP for a hosted host. The browser can create a conversation before the player connects an Ethereum wallet. Only the paired conversation needs to sync. [Smithers decision 0173](https://github.com/smithersai/smithers/blob/35ddcb889832f86e1689d2f521893849e8348e15/apps/mvp/docs/decisions/0173-byoa-only-mcp-attach-and-jev-config.md) · [Smithers browser acceptance test](https://github.com/smithersai/smithers/blob/35ddcb889832f86e1689d2f521893849e8348e15/apps/mvp/e2e/branch-chat-attach.spec.ts)
+## Other agent hosts
 
-## Waking the agent
+For an Agent Client Protocol host, append `--agent acp --bin /path/to/agent -- <agent arguments>` to the pairing command. The executable must speak ACP over stdio. The listener delivers each question to that host and supplies the arcade read tools via MCP.
 
-An ordinary MCP connection lets the agent call tools when its host is running a turn. An idle agent may never ask for the next question. The July 2026 core protocol makes every interaction client-initiated. Older clients may support nested model sampling. Sampling does not grant control of the existing conversation or its tools. [MCP message patterns](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns) · [Legacy sampling](https://modelcontextprotocol.io/specification/2025-06-18/client/sampling)
+For a host that only supports MCP, append `--agent mcp` and add the printed stdio server configuration to your host. On a turn, ask it to use `conversation_next`, look up commands with `arcade_catalog`, call `arcade_run` or Smithers Code Mode (`run`), and commit the answer with `conversation_respond`. An idle MCP-only host needs a user-initiated turn or its own wake integration. The Claude Code, Codex and ACP listeners can start turns while the host machine is online.
 
-For automatic replies, use one opt-in listener **on the agent host**. It waits using the MCP connection, resumes a specific agent session when a question arrives, and reconnects from a cursor. Smithers can implement this once for the local runner. An ACP-speaking agent can receive the turn through its existing session API and keep using arcade MCP for tools. A host-specific wake mechanism can use the same question IDs. A plain MCP client can still read and reply when the player opens it. A subscription notification alone does not start an agent turn. [ACP prompt turns](https://agentclientprotocol.com/protocol/v1/prompt-turn) · [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup) · [Claude Code Channels](https://code.claude.com/docs/en/channels)
-
-Report **Waiting for your agent** after persistence, **Working** only after the host claims the question, and **Answered** only after the reply commits. On cancellation, reject late replies for that turn. A retried flow must reuse its idempotency key. Ordinary users can run slash commands with no agent installed.
-
-## Integration boundary
-
-Smithers already implements pairing, conversation reads, replies and revocation. The arcade has game-scoped stdio Code Mode and twenty browser utility forms. To ship this design, expose the utility actions through the shared registry, mount the global composer on every game and utility, adapt the Smithers attachment target to arcade identities, and test wake-up from a real idle host. A hosted browser can use a paired local agent’s outbound connection without exposing a local port to websites. On Mac, agent access stays outside the Keychain and signing process.
-
-A local feasibility test joined the two existing implementations. A test client paired through the real Smithers attachment routes, read “Which games can I play?”, queried the unmodified arcade MCP server over stdio, and posted its catalog answer. Repeating the reply produced one answer in the transcript. Revocation made the next read return HTTP 401. The test drove the client explicitly. Automatic wake-up and the production arcade composer remain implementation work.
+The signed Mac app bundles the web palette. Web and Mac keep separate device grants, so pair each device on which you want to ask questions. [Mac installation](../native/README.md) · [Attachment and MCP protocol](../worker/conversations.md)

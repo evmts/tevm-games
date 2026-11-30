@@ -93,7 +93,8 @@ import WebKit
                 let bridges=["https://superbridge.app/base","https://www.base.org/names","https://www.base.org/name/test","https://www.coinbase.com/buy"]
                 let liquidity="https://app.uniswap.org/positions/create/v3?chain=base&currencyA=ETH&currencyB="+token
                 let external=[swap,aave,liquidity]+bridges
-                let native=[("tevm-arcade://send","send"),("tevm-arcade://wrap?amount=0.1","wrap 0.1"),("tevm-arcade://unwrap?amount=0.1","unwrap 0.1"),("tevm-arcade://revoke?token="+token+"&spender="+spender,"revoke "+spender)]
+                let walletRoutes=["wallet","create","import","restore","backup","copy","balances","receive","send"].map{("tevm-arcade://"+$0,$0)}
+                let native=walletRoutes+[("tevm-arcade://wrap?amount=0.1","wrap 0.1"),("tevm-arcade://unwrap?amount=0.1","unwrap 0.1"),("tevm-arcade://revoke?token="+token+"&spender="+spender,"revoke "+spender)]
                 for (url,expected) in native+external.map({($0,$0)}) {
                     _=try await arcade.web.callAsyncJavaScript("""
                        const link=document.getElementById('native-gesture-probe');link.href=url;

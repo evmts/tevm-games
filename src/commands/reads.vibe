@@ -1,0 +1,8 @@
+import { FetchHttpClient, HttpClient } from "effect/http"
+import { publicBaseTransport, BASE_RPC } from "../wallet/base-rpc.vibe"
+import { Transport } from "@tevm/effect"
+
+export function effectBaseRead<A,E>(program:A!E!Transport,endpoint?:string) {
+  const browser = Layer.merge(FetchHttpClient.layer,Layer.succeed(HttpClient.TracerPropagationEnabled,false))
+  return Effect.runPromise(program.pipe(Effect.timeout("35 seconds"),Effect.provide(publicBaseTransport(endpoint || BASE_RPC).pipe(Layer.provideMerge(browser)))))
+}

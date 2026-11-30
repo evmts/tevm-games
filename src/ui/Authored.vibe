@@ -7,10 +7,11 @@ import { Board } from "./Board.vibe"
 
 schema GameView { name: string; state: string; scene: string; result: number; turns: number; config: string }
 schema Model { game: GameView; data: string; busy: boolean; error: string }
-const Msg = UiSchema.TaggedEnum({
+export const AuthoredMessage = UiSchema.TaggedEnum({
   Edit: { data: Schema.String }, Move: { seat: Schema.Number },
   Pick: { seat: Schema.Number, data: Schema.String }, Accepted: { game: GameView }, Refused: {}
 })
+const Msg = AuthoredMessage
 class Play extends Command.Service<Play>()("arcade/AuthoredMove", {
   args: { seat: Schema.Number, data: Schema.String }, success: Msg, mode: "queue"
 }) {

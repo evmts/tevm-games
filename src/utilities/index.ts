@@ -22,7 +22,7 @@ export { utilities }
 export type { UtilityInfo }
 
 let started: Session | null = null
-function start(): Session {
+export function utilitySession(): Session {
   if (started !== null) return started
   started = makeSession({
     rpc: import.meta.env.VITE_BASE_RPC || BASE_PUBLIC_RPC,
@@ -51,7 +51,7 @@ export function mountUtility(host: HTMLElement, id: string): () => void {
     return () => { host.replaceChildren() }
   }
   discoverWallets()
-  start()
+  utilitySession()
   let component = components.get(id)
   if (component === undefined) {
     component = utilityComponent(id)

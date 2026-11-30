@@ -1,0 +1,28 @@
+import { Action, Flow, Interpreter } from "@smthrs/flow"
+import { Node } from "@smthrs/plan"
+import { FlowEngine } from "@smthrs/engine"
+import { Digest, SecureRandom } from "effect/crypto"
+
+const payload = { name: Schema.String, arguments: Schema.Record(Schema.String,Schema.String) }
+export const ReadCommand = Action.make("arcade/ReadOrPrepare", {
+  implementationVersion:"1", payload, success: Schema.Unknown, error: Schema.String
+})
+const command = Flow.make("arcade-command", {
+  description: "Read a public arcade report or prepare an action for the player.",
+  payload, success: Schema.Unknown, error: Schema.String,
+  body: Node.capture({ action: ReadCommand.name, implementationVersion:"1" }, input => ReadCommand.call(input))
+})
+export default command
+
+/** Keys and wallet signing are outside the agent command flow. */
+export function runAgentCommand(input:{name:string;arguments:Record<string,string>},
+  handler:(input:{name:string;arguments:Record<string,string>})=>Promise<unknown>, executionId:string) {
+  const implementations = ReadCommand.toLayer(args => tryPromise({
+    try:()=>handler(args),catch:(err)=>err instanceof Error?err.message:"Arcade command failed."
+  }),{implementationVersion:"1"})
+  const runtime = Interpreter.layerWithImplementations(command,implementations).pipe(
+    Layer.provideMerge(FlowEngine.layerMemory),
+    Layer.provideMerge(Layer.merge(Digest.layerWebCrypto,SecureRandom.layerWebCrypto))
+  )
+  return command.execute(input,{executionId}).pipe(Effect.provide(runtime))
+}

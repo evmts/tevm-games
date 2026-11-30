@@ -31,6 +31,7 @@
     "@effect/platform-node": "4.1.6",
     "@effect/platform-node-shared": "4.1.6",
     "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c6",
+    "@smthrs/engine": "1.0.0-rc.18",
     "@smthrs/engine-store": "1.0.0-rc.18",
     "@smthrs/flow": "1.0.0-rc.18",
     "@smthrs/plan": "1.0.0-rc.18",

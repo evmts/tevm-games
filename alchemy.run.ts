@@ -10,9 +10,11 @@ export default Alchemy.Stack("tevm-games", { providers: Cloudflare.providers(), 
   const network = yield* Config.String("ARCADE_PUBLIC_NETWORK").pipe(Config.withDefault(""))
   const site = yield* Cloudflare.Worker("TevmGames", {
     main: "./worker-dist/worker.mjs",
+    // Publish the same precompiled ESM and WASM modules that pass the workerd suite.
+    bundle: false,
     compatibility: { date: "2026-10-01" },
     assets: { directory: "./dist", runWorkerFirst: ["/api/*","/downloads/*"] },
-    env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub") }
+    env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub"), CONVERSATIONS: Cloudflare.DurableObject("ArcadeConversations") }
   })
   return { url: site.url }
 }))
