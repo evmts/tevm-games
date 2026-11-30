@@ -6,7 +6,7 @@ A form can be prefilled from the query of its hash route, for example `#/apps/se
 
 ## First-party reads and providers
 
-Reports read Base through `@tevm/effect` and check chain ID 8453. The default Base endpoint can fall back to PublicNode for transient read failures. Operators can configure a different endpoint with `VITE_BASE_RPC`. Hand-offs open the protocol’s own site in a new tab with the inputs listed below.
+Reports read Base through `@tevm/effect` and check chain ID 8453. The default Base endpoint can fall back to PublicNode for transient read failures. Operators can configure a different endpoint with `VITE_BASE_RPC`. Protocol links open in a browser tab on the web and in the system browser on Mac. The table lists the information supplied to each provider.
 
 The public SQD Base archive supplies candidate block heights. The app checks the archive’s terminal block hash and fetches matching blocks and receipts from Base. If the archive is unavailable or its response is incomplete, the app reads four consecutive Base blocks directly. [SQD Base dataset](https://docs.sqd.dev/en/data/evm/base-mainnet)
 
@@ -58,7 +58,7 @@ A scan checks up to 32 candidate assets or token–spender pairs and reports omi
 | Basenames Registry | `0xb94704422c2a1e396835a571837aa5ae53285a95` | base/basenames README | `owner(namehash("base.eth"))` is the BaseRegistrar |
 | Basenames BaseRegistrar | `0x03c4738Ee98aE44591e1A4A4F3CaB6641d95DD9a` | Same | Named by the registry |
 | Basenames L2Resolver | `0xC6d566A56A1aFf6508b41f6c90ff131615583BCD` | Same | A primary name must resolve back to the address |
-| Basenames RegistrarController | `0x4cCb0BB02FCABA27e82a56646E81d8c5bC4119a5` | Same | None. Used only for availability and a price that base.org supersedes |
+| Basenames UpgradeableRegistrarController proxy | `0xa7d2607c6bd39ae9521e514026cbb078405ab322` | Same | None. Used only for availability and a price that base.org supersedes |
 
 Check a changed or added address against its source before release. The run-time attestation proves that contracts name each other. It does not prove that a source published them.
 
@@ -79,6 +79,6 @@ A new review, a failed read, a changed wallet account or a refused confirmation 
 
 ## Tests
 
-`test/utilities.test.mjs` runs with the Node suite. It covers the catalog, exact amounts, the five call encodings and the refusal of everything else, hand-off origins, Blockscout input handling, and full review-then-confirm sessions against a scripted JSON-RPC node and a recording wallet. It signs nothing and contacts no public network.
+Run `ARCADE_UTILITIES_BASE_RPC=https://mainnet.base.org node --import=vibelang/register --test --test-concurrency=1 test/utilities-chain.test.mjs test/utilities-reports.test.mjs` to check the five supported calls and all twenty reports against Base. Contract writes in the tests run on a local Anvil fork. The [payment and lookup browser test](../test/browser/utility-journeys.mjs) exercises a real QR, clipboard sharing, a prefilled payment, fee estimation and token metadata.
 
 Run `ARCADE_EXPLORER_RPC=https://mainnet.base.org node --import=vibelang/register --test test/public-index.test.mjs` for the live Base checks. They exercise historical transfers, NFT ownership, active and revoked allowances, snapshot pagination and archive fallback.
