@@ -39,8 +39,10 @@ export function trimUnits(units: bigint, decimals: number, places: number): stri
   const exact = formatUnits(units, decimals)
   const dot = exact.indexOf(".")
   if (dot < 0 || exact.length - dot - 1 <= places) return exact
-  const cut = exact.slice(0, dot + 1 + places).replace(/\.?0+$/, "")
-  return (cut === "" || cut === "0" || cut === "-0" ? "<" + formatUnits(1n, places) : cut + "…")
+  const cut = places === 0 ? exact.slice(0, dot) : exact.slice(0, dot + 1 + places).replace(/\.?0+$/, "")
+  if (cut === "0") return "<" + formatUnits(1n, places)
+  if (cut === "-0") return ">-" + formatUnits(1n, places)
+  return cut + "…"
 }
 
 /** A canonical JSON-RPC quantity: 0x0, or hex with no leading zero. */
@@ -50,11 +52,13 @@ export function quantity(value: bigint): string {
 
 /** One 32-byte ABI word, without 0x. */
 export function word(value: bigint): string {
+  if (value < 0n || value >= 1n << 256n) throw RangeError("Value exceeds a uint256 ABI word.")
   return value.toString(16).padStart(64, "0")
 }
 
 /** An address as one ABI word, without 0x. */
 export function addressWord(address: string): string {
+  if (!ADDRESS.test(address)) throw TypeError("Expected a full 20-byte address.")
   return address.slice(2).toLowerCase().padStart(64, "0")
 }
 

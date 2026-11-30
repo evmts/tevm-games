@@ -1,8 +1,9 @@
-// Local byte-mode QR encoding for EIP-681 requests. Versions 4-L and 8-L cover Base address
+// Local byte-mode QR encoding for EIP-681 requests. Versions 4-L, 8-L and 9-L cover Base address
 // and token payment URIs. Rendering includes the four-module scanning margin on every side.
 const layouts = [
   {version:4,centers:[6,26],blocks:1,data:80,parity:20},
-  {version:8,centers:[6,24,42],blocks:2,data:97,parity:24}
+  {version:8,centers:[6,24,42],blocks:2,data:97,parity:24},
+  {version:9,centers:[6,26,46],blocks:2,data:116,parity:30}
 ]
 function multiply(a:number,b:number) {
   let result=0
@@ -103,4 +104,10 @@ export function paymentQr(uri:string):string {
   const size=matrix.length+8
   const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+size+' '+size+'" shape-rendering="crispEdges"><path fill="white" d="M0 0h'+size+'v'+size+'H0z"/><path d="'+path+'"/></svg>'
   return "data:image/svg+xml,"+encodeURIComponent(svg)
+}
+
+/** @throws {never} */
+export function qrForPayment(uri:string):string {
+  if (!/^ethereum:0x[0-9a-f]{40}@8453(?:\/transfer\?address=0x[0-9a-f]{40}&uint256=[0-9]{1,78})?$/i.test(uri)) return ""
+  try { return paymentQr(uri) } catch { return "" }
 }

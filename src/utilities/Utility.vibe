@@ -1,0 +1,319 @@
+import { nativeArcade, nativeIntent } from "../home/native.ts"
+import { qrForPayment } from "../wallet/payment-qr.ts"
+import { Command, Component, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Button } from "@effect/ui-kit"
+import { utilityById } from "./catalog.ts"
+import { forms } from "./forms.ts"
+import { session } from "./session.ts"
+import { explorerLink } from "./units.ts"
+
+// One component renders all twenty utilities: a form, a press, and the report that
+// session.ts returns. The wallet opens only after a press: to connect, and to confirm a
+// transaction whose review is on screen. A changed account discards that review.
+
+schema Choice { value: string; label: string }
+schema FieldView {
+  key: string; label: string; kind: string; placeholder: string; hint: string; initial: string
+  value: string; options: ReadonlyArray<Choice>
+}
+schema RowView { label: string; value: string; href: string; pick: string; tone: string }
+schema HandoffView { label: string; url: string; provider: string; detail: string }
+schema ReviewView { title: string; confirm: string; rows: ReadonlyArray<RowView> }
+schema WalletView {
+  account: string; onBase: boolean; pending: boolean; error: string; providers: ReadonlyArray<Choice>; stamp: string
+}
+schema ReceiptView { hash: string; status: string; account: string }
+schema FieldValue { key: string; value: string }
+
+const ReportView = Schema.Struct({
+  ticket: Schema.String,
+  title: Schema.String,
+  rows: Schema.Array(RowView),
+  notes: Schema.Array(Schema.String),
+  handoffs: Schema.Array(HandoffView),
+  review: Schema.NullOr(ReviewView)
+})
+
+const UtilityModel = Schema.Struct({
+  fields: Schema.Array(FieldView),
+  wallet: WalletView,
+  /** A report is being read. */
+  busy: Schema.Boolean,
+  report: Schema.NullOr(ReportView),
+  /** The wallet is open for a confirmation, or Base is confirming it. */
+  sending: Schema.Boolean,
+  receipt: Schema.NullOr(ReceiptView),
+  error: Schema.String
+})
+
+const UtilityMessage = UiSchema.TaggedEnum({
+  WalletChanged: { wallet: WalletView },
+  ClickedConnect: { provider: Schema.String },
+  FailedConnect: { reason: Schema.String },
+  Edited: { key: Schema.String, value: Schema.String },
+  ClickedRun: {},
+  Picked: { pick: Schema.String },
+  Ran: { report: ReportView },
+  Failed: { reason: Schema.String },
+  ClickedConfirm: {},
+  ClickedCancel: {},
+  Sent: { receipt: ReceiptView },
+  FailedSend: { reason: Schema.String }
+})
+type UtilityMessage = typeof UtilityMessage.Type
+const Msg = UtilityMessage
+
+const reasonOf = (cause: unknown) => cause instanceof Error && cause.message !== "" ? cause.message : "The request failed."
+
+class WatchWallet extends Command.Service<WatchWallet>()("utilities/WatchWallet", {
+  args: { stamp: Schema.String }, success: UtilityMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ stamp }) => {
+    const wallet = try Effect.promise((signal) => session().nextWallet(stamp, signal))
+    return Msg.WalletChanged({ wallet })
+  })
+}
+class Connect extends Command.Service<Connect>()("utilities/Connect", {
+  args: { provider: Schema.String }, success: UtilityMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ provider }) => {
+    return try Effect.tryPromise({ try: async () => session().connect(provider), catch: reasonOf })
+      .pipe(Effect.map(wallet => Msg.WalletChanged({ wallet })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedConnect({ reason }))))
+  })
+}
+class Run extends Command.Service<Run>()("utilities/Run", {
+  args: { id: Schema.String, values: Schema.Array(FieldValue) }, success: UtilityMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ id, values }) => {
+    return try Effect.tryPromise({
+      try: async () => session().run(id, Object.fromEntries(values.map(item => [item.key, item.value]))),
+      catch: reasonOf
+    }).pipe(Effect.map(report => Msg.Ran({ report })),
+      Effect.catch(reason => Effect.succeed(Msg.Failed({ reason }))))
+  })
+}
+class Confirm extends Command.Service<Confirm>()("utilities/Confirm", {
+  args: { id: Schema.String, ticket: Schema.String }, success: UtilityMessage, mode: "queue"
+}) {
+  static readonly layer = this.toLayer(effect ({ id, ticket }) => {
+    return try Effect.tryPromise({ try: async () => session().confirm(id, ticket), catch: reasonOf })
+      .pipe(Effect.map(receipt => Msg.Sent({ receipt })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedSend({ reason }))))
+  })
+}
+
+type Fields = typeof UtilityModel.Type["fields"]
+const valuesOf = (fields: Fields) => fields.map(field => ({ key: field.key, value: field.value }))
+
+function hostOf(url: string): string {
+  try { return new URL(url).host } catch { return "" }
+}
+
+/** The component of utility `id`. index.ts mounts one per host element. */
+export function utilityComponent(id: string) {
+  const info = utilityById(id)
+  const form = forms[id]
+  const name = info === null ? "Utility" : info.name
+
+  return Html.component({
+    name: "Utility-" + id, model: UtilityModel, message: UtilityMessage, restore: false
+  }).make({
+    init: ($) => {
+      const wallet = session().wallet()
+      return $.set({
+        fields: [...session().fields(id)], wallet, busy: false, report: null, sending: false, receipt: null, error: ""
+      }).run(WatchWallet.make({ stamp: wallet.stamp }))
+    },
+    update: {
+      WalletChanged: ($, { wallet }) => {
+        const moved = wallet.account !== $.model.wallet.account || wallet.onBase !== $.model.wallet.onBase
+        const reviewing = $.model.report !== null && $.model.report.review !== null
+        const next = moved && reviewing && !$.model.sending
+          ? $.evolve({ wallet: () => wallet, report: null, error: "The wallet changed, so the review was discarded. Review again." })
+          : $.evolve({ wallet: () => wallet })
+        return next.run(WatchWallet.make({ stamp: wallet.stamp }))
+      },
+      ClickedConnect: ($, { provider }) => $.evolve({ error: "" }).run(Connect.make({ provider })),
+      FailedConnect: ($, { reason }) => $.evolve({ error: reason }),
+      Edited: ($, { key, value }) =>
+        $.evolve({ fields: (fields) => fields.map(field => field.key === key ? { ...field, value } : field) }),
+      ClickedRun: ($) => $.model.busy || $.model.sending
+        ? $.model
+        : $.evolve({ busy: true, report: null, receipt: null, error: "" })
+          .run(Run.make({ id, values: valuesOf($.model.fields) })),
+      Picked: ($, { pick }) => {
+        if ($.model.busy || $.model.sending) return $.model
+        const chosen = new URLSearchParams(pick)
+        const fields = $.model.fields.map(field => {
+          const value = chosen.get(field.key)
+          return value === null ? field : { ...field, value }
+        })
+        const values = valuesOf(fields)
+        const before = chosen.get("before"), asOf = chosen.get("asOf")
+        if (before !== null && asOf !== null) values.push({key:"before",value:before},{key:"asOf",value:asOf})
+        return $.evolve({ fields: () => fields, busy: true, report: null, receipt: null, error: "" })
+          .run(Run.make({ id, values }))
+      },
+      Ran: ($, { report }) => $.evolve({ busy: false, report: () => report }),
+      Failed: ($, { reason }) => $.evolve({ busy: false, error: reason }),
+      ClickedConfirm: ($) => {
+        const report = $.model.report
+        return report === null || report.review === null || $.model.sending || $.model.busy
+          ? $.model
+          : $.evolve({ sending: true, error: "" }).run(Confirm.make({ id, ticket: report.ticket }))
+      },
+      ClickedCancel: ($) => $.model.sending ? $.model : $.evolve({ report: null, error: "" }),
+      Sent: ($, { receipt }) => $.evolve({ sending: false, report: null, receipt: () => receipt }),
+      FailedSend: ($, { reason }) => $.evolve({ sending: false, report: null, error: reason })
+    },
+    view: (h, m) => {
+      const locked = m.busy || m.sending
+      const press = (label: string, message: UtilityMessage, disabled: boolean, tone: string) =>
+        Button(h, { onPress: message, props: { disabled } }).class(tone).children(label)
+
+      if (info === null || form === undefined) {
+        return h.section.class("utility").children(
+          h.p.class("error").attr("role", "alert").children("This utility does not exist.")
+        )
+      }
+
+      // ---- Wallet -----------------------------------------------------------
+      const connectButtons = m.wallet.providers.length > 1
+        ? m.wallet.providers.map(provider =>
+          press("Connect " + provider.label, Msg.ClickedConnect({ provider: provider.value }), m.wallet.pending, "btn"))
+        : [press(m.wallet.pending ? "Waiting for the wallet" : "Connect wallet", Msg.ClickedConnect({ provider: "" }), m.wallet.pending, "btn")]
+      const nativeSigning = nativeArcade && ["send","receive","wrap","unwrap","revoke"].includes(id)
+      const intent = nativeSigning ? nativeIntent(id, Object.fromEntries(m.fields.map(f=>[f.key,f.value]))) : ""
+      const walletBlock = nativeArcade || form.wallet === "none" ? []
+        : m.wallet.account !== ""
+        ? [
+          h.p.class("utility-wallet").children(
+            h.span.class(m.wallet.onBase ? "chip chip-confirmed" : "chip chip-pending").children(m.wallet.onBase ? "Base" : "Wrong network"),
+            " ",
+            h.a.class("utility-account").attr("href", explorerLink(m.wallet.account)).children(m.wallet.account)
+          ),
+          ...(m.wallet.onBase || m.wallet.error === "" ? [] : [h.p.class("error").attr("role", "alert").children(m.wallet.error)])
+        ]
+        : [
+          h.div.class("utility-wallet").children(
+            h.p.class("muted").children(form.wallet === "required"
+              ? "Connect a wallet on Base to use " + name + "."
+              : "No wallet is needed to read another address. Connect one to use your own."),
+            h.div.class("row").children(...connectButtons)
+          )
+        ]
+
+      // ---- Form -------------------------------------------------------------
+      const fieldView = (field: Fields[number]) => field.kind === "choice"
+        ? h.div.class("utility-field").attr("role", "group").attr("aria-label", field.label).children(
+          h.span.class("utility-label").children(field.label),
+          h.div.class("utility-choices").children(...field.options.map(option =>
+            Button(h, { onPress: Msg.Edited({ key: field.key, value: option.value }), props: { disabled: locked } })
+              .class("utility-choice")
+              .attr("aria-pressed", field.value === option.value ? "true" : "false")
+              .children(option.label)
+          ))
+        )
+        : h.label.class("utility-field").children(
+          h.span.class("utility-label").children(field.label),
+          h.input.value(field.value)
+            .attr("placeholder", field.placeholder)
+            .attr("autocomplete", "off")
+            .attr("autocapitalize", "off")
+            .attr("spellcheck", "false")
+            .on("input", ({ value }) => Msg.Edited({ key: field.key, value })),
+          ...(field.hint === "" ? [] : [h.span.class("utility-hint").children(field.hint)])
+        )
+
+      // ---- Report -----------------------------------------------------------
+      const rowView = (item: typeof RowView.Type) => {
+        const qr=qrForPayment(item.value)
+        const cells = [
+          ...(qr ? [h.img.attr("src",qr).attr("alt","Scan this Base payment request").class("utility-payment-qr")] : []),
+          h.span.class("utility-row-label").children(item.label),
+          h.span.class("utility-row-value" + (item.tone === "" ? "" : " utility-tone-" + item.tone)).children(item.value)
+        ]
+        const copy = ["Payment link","Wallet link (EIP-681)","Your address"].includes(item.label)
+          ? [h.button.class("btn btn-quiet").attr("type","button").attr("data-copy-value",item.value).attr("aria-label","Copy "+item.label).attr("aria-live","polite").children("Copy")] : []
+        return item.pick !== ""
+          ? h.li.children(Button(h, { onPress: Msg.Picked({ pick: item.pick }), props: { disabled: locked } })
+            .class("utility-row utility-row-press").children(...cells))
+          : item.href !== ""
+          ? h.li.children(h.a.class("utility-row utility-row-press").attr("href", item.href).children(...cells), ...copy)
+          : h.li.children(h.div.class("utility-row").children(...cells), ...copy)
+      }
+      const rowsView = (rows: ReadonlyArray<typeof RowView.Type>) =>
+        rows.length === 0 ? [] : [h.ul.class("utility-rows").children(...rows.map(rowView))]
+
+      const report = m.report
+      const review = report === null ? null : report.review
+      const reviewBlock = review === null ? [] : [
+        h.section.class("card utility-review").attr("aria-label", review.title).attr("aria-live", "polite").children(
+          h.h3.children(review.title),
+          ...rowsView(review.rows),
+          ...(m.sending
+            ? [h.p.children(h.span.class("chip chip-pending").children("Pending"), " Confirm in your wallet, then wait for Base.")]
+            : [h.div.class("row").children(
+              press(review.confirm, Msg.ClickedConfirm(), m.busy, "btn btn-primary"),
+              press("Cancel", Msg.ClickedCancel(), false, "btn btn-quiet")
+            )])
+        )
+      ]
+      const reportBlock = report === null ? [] : [
+        h.section.class("utility-report").attr("aria-label", report.title).attr("aria-live", "polite").children(
+          ...(review === null ? [h.h3.children(report.title)] : []),
+          ...rowsView(report.rows),
+          ...reviewBlock,
+          ...report.handoffs.flatMap(handoff => [
+            h.a.class("btn utility-handoff")
+              .attr("href", handoff.url).attr("target", "_blank").attr("rel", "noopener noreferrer")
+              .children(handoff.label + " ↗"),
+            h.p.class("muted utility-note").children(
+              "Leaves this app for " + hostOf(handoff.url) + ", run by " + handoff.provider + ". " + handoff.detail
+            )
+          ]),
+          ...report.notes.map(note => h.p.class("muted utility-note").children(note))
+        )
+      ]
+
+      const receipt = m.receipt
+      const receiptBlock = receipt === null ? [] : [
+        h.section.class("card utility-receipt").attr("aria-label", "Transaction").attr("aria-live", "polite").children(
+          h.h3.children(
+            receipt.status === "confirmed" ? "Confirmed on Base"
+              : receipt.status === "reverted" ? "Reverted on Base"
+              : "Submitted to Base"
+          ),
+          h.p.children(
+            receipt.status === "confirmed" ? h.span.class("chip chip-confirmed").children("Confirmed")
+              : receipt.status === "reverted" ? h.span.class("chip utility-tone-warn").children("Reverted")
+              : h.span.class("chip chip-pending").children("Pending"),
+            receipt.status === "confirmed" ? " Base mined this transaction and it succeeded."
+              : receipt.status === "reverted" ? " Base mined this transaction and it failed. Only the network fee was spent."
+              : " Base has not confirmed it yet. Check your account before sending again."
+          ),
+          h.p.class("code").children(receipt.hash),
+          h.a.attr("href", explorerLink(receipt.account)).children("Open your account in the explorer")
+        )
+      ]
+
+      return h.section.class("utility").attr("data-utility", id).attr("aria-label", name).attr("aria-busy", locked ? "true" : "false").children(
+        h.h2.children(name),
+        h.p.class("muted").children(form.intro),
+        ...walletBlock,
+        ...m.fields.map(fieldView),
+        h.div.class("row").children(
+          nativeSigning ? (intent !== ""
+            ? h.a.class("btn btn-primary").attr("href",intent).children(id === "receive" ? "Show wallet address" : "Open in wallet")
+            : h.span.class("muted").children(id==="revoke" ? "Enter the token and spender addresses." : "Enter the amount and any required address."))
+            : press(m.busy ? "Reading Base" : form.action, Msg.ClickedRun(), locked, "btn btn-primary")
+        ),
+        ...(m.error === "" ? [] : [h.p.class("error").attr("role", "alert").children(m.error)]),
+        ...reportBlock,
+        ...receiptBlock
+      )
+    }
+  }).pipe(Component.provide(Layer.mergeAll(WatchWallet.layer, Connect.layer, Run.layer, Confirm.layer)))
+}

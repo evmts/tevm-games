@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
-import { HttpTransport } from "@tevm/effect"
+import { publicBaseTransport } from "./base-rpc.vibe"
 import { ReplayMeterNoop, WasmSource, wasmCallEngine } from "@tevm/effect/replay"
 import engineUrl from "@tevm/effect/zevm-call.wasm?url&inline"
 import { previewAtHead, replayConfirmed } from "./fork.vibe"
@@ -8,7 +8,7 @@ import type { ReplayRequest } from "./replay.ts"
 
 // The compiler embeds the pinned WASM in this worker. A fresh worker owns each replay.
 const platform = Layer.merge(FetchHttpClient.layer,Layer.succeed(HttpClient.TracerPropagationEnabled,false))
-const runtime = Layer.mergeAll(wasmCallEngine(WasmSource.Url({url:engineUrl})),ReplayMeterNoop,Layer.provideMerge(HttpTransport("https://mainnet.base.org"),platform))
+const runtime = Layer.mergeAll(wasmCallEngine(WasmSource.Url({url:engineUrl})),ReplayMeterNoop,Layer.provideMerge(publicBaseTransport(import.meta.env.VITE_BASE_RPC || "https://mainnet.base.org"),platform))
 self.onmessage = async (event:MessageEvent<ReplayRequest>) => {
   const req=event.data
   const work=req.kind==="transaction" ? replayConfirmed(req.hash) : previewAtHead(req.from,req.tx)

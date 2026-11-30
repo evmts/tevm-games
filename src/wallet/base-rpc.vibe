@@ -1,0 +1,30 @@
+import { HttpTransport, Transport, TransportError, withTransportRateLimit } from "@tevm/effect"
+
+export const BASE_RPC = "https://mainnet.base.org"
+export const BASE_BACKUP_RPC = "https://base-rpc.publicnode.com"
+
+/** Shared by public reads only. Browser and OS wallet signing stay on their own transport. */
+export function publicBaseTransport(endpoint:string) {
+  if (endpoint !== BASE_RPC) return HttpTransport(endpoint)
+  const transport = Layer.effect(Transport, effect {
+    const primary = try Effect.provide(Transport,HttpTransport(BASE_RPC))
+    const alternate = try Effect.provide(Transport,HttpTransport(BASE_BACKUP_RPC))
+    const checked = try cached(effect {
+      if ((try alternate.request<string>("eth_chainId",[])) !== "0x2105")
+        throw new TransportError({transport:"http",method:"eth_chainId",message:"The alternate read service is not on Base."})
+    })
+    return Transport.of({
+      rpc: primary.rpc,
+      effect request<T>(method:string,params?:readonly unknown[]) {
+        return primary.request<T>(method,params) catch effect (e) => {
+          const reads=/^eth_(?:get[A-Za-z]+|call|estimateGas|chainId|blockNumber|gasPrice|maxPriorityFeePerGas|feeHistory)$/.test(method)
+          const transient=e.statusCode===429 || (e.statusCode!==undefined && e.statusCode>=500) || (e.cause!==undefined && e.code===undefined)
+          if (!reads || !transient) throw e
+          try checked
+          return try alternate.request<T>(method,params)
+        }
+      }
+    })
+  })
+  return Layer.provide(withTransportRateLimit({maxRequests:12,window:"1 second"}),transport)
+}

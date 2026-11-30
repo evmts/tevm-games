@@ -1,0 +1,888 @@
+import { revokeCall, sendEthCall, sendUsdcCall, unwrapCall, wrapCall, type ReviewedCall } from "./calls.ts"
+import {
+  aaveAccount, aaveReserve, accountSummary, allowanceOf, attestToken, basenameRecord, checksumAddress, ethBalance, ethUsd,
+  feeSnapshot, l1FeeUpperBound, nativeBridgeRoute, parseAddress, planCall, poolStates, positionCount, primaryBasename,
+  quoteExactInput, readUint, reasonOf, receiptSummary, requireBase, resolveTarget, tokenBalance, tokenMeta, ownsNft,
+  UtilityError, type Plan
+} from "./chain.vibe"
+import type { Indexer } from "./indexer.ts"
+import {
+  aaveHandoff, basenameHandoff, bridgeHandoff, buyHandoff, liquidityHandoff, swapHandoff, tokenByAddress, tokenById,
+  CONTRACTS, TOKENS, USDC, WETH, type Handoff
+} from "./registry.ts"
+import {
+  TX_HASH, UNLIMITED, addressWord, explorerLink, formatUnits, normalizeBasename, parseUnits, rayPercent, shortAddress,
+  trimUnits, utc, word
+} from "./units.ts"
+
+// One report per utility. A report is what the page shows after a press: rows read from
+// Base, notes that say where each number came from, hand-offs to a protocol's own site,
+// and, for the five signing utilities, a review of the exact transaction.
+//
+// A report never signs and never opens the wallet. `call` is the transaction a review
+// describes. browser.ts keeps it and submits those exact bytes only after a second press.
+
+export interface Row {
+  readonly label: string
+  readonly value: string
+  /** An in-app link, or "". */
+  readonly href: string
+  /** Form values a press fills in before running again, as a query string, or "". */
+  readonly pick: string
+  /** "", "mono", "ok" or "warn". */
+  readonly tone: string
+}
+export interface Review {
+  readonly title: string
+  /** The confirm button's label. It names the amount. */
+  readonly confirm: string
+  readonly rows: ReadonlyArray<Row>
+}
+export interface Report {
+  readonly title: string
+  readonly rows: ReadonlyArray<Row>
+  readonly notes: ReadonlyArray<string>
+  readonly handoffs: ReadonlyArray<Handoff>
+  readonly review: Review | null
+}
+export interface Outcome {
+  readonly report: Report
+  readonly call: ReviewedCall | null
+}
+export interface Context {
+  /** The connected account, lower-case, or null. */
+  readonly account: string | null
+  readonly values: Readonly<Record<string, string>>
+  readonly indexer: Indexer
+  /** Balances remembered for this page view, so a later press can show what arrived. */
+  readonly memory: { get(key: string): string | undefined; set(key: string, value: string): void }
+  /** A shareable link that opens utility `id` with `params` filled in. */
+  readonly link: (id: string, params: Readonly<Record<string, string>>) => string
+  /** Seconds since the epoch. */
+  readonly now: number
+}
+
+const fail = (message: string) => new UtilityError({ message })
+
+const row = (label: string, value: string, tone = "", href = "", pick = ""): Row => ({ label, value, href, pick, tone })
+const linked = (label: string, address: string, value = address): Row => row(label, value, "mono", explorerLink(address))
+const picked = (label: string, value: string, pick: Readonly<Record<string, string>>, tone = ""): Row =>
+  row(label, value, tone, "", new URLSearchParams(pick).toString())
+
+function indexRange(ctx:Context, kind:"portfolio"|"history"|"collectibles"|"allowances", owner:string, rows:Row[], notes:string[]) {
+  const scope = ctx.indexer.scope?.(kind)
+  if (!scope) return
+  notes.push(scope.message)
+  if (scope.before!==null) {
+    rows.push(picked("Older blocks","Through block "+scope.before.toLocaleString("en-US"),{address:owner,before:String(scope.before),asOf:String(scope.asOf)}))
+  }
+}
+
+function done(
+  title: string, rows: ReadonlyArray<Row>, notes: ReadonlyArray<string> = [], handoffs: ReadonlyArray<Handoff> = []
+): Outcome {
+  return { report: { title, rows, notes, handoffs, review: null }, call: null }
+}
+
+const gwei = (wei: bigint) => formatUnits(wei, 9) + " gwei"
+const eth = (wei: bigint) => formatUnits(wei, 18) + " ETH"
+const amount = (units: bigint, token: { decimals: number; symbol: string }) => formatUnits(units, token.decimals) + " " + token.symbol
+/** Dollars with 8 decimals, cut to cents. */
+const dollars = (value: bigint) => "$" + formatUnits(value / 1000000n, 2)
+const tier = (fee: bigint) => formatUnits(fee, 4) + "%"
+const allowanceText = (units: bigint, token: { decimals: number; symbol: string }) =>
+  units >= UNLIMITED ? "Unlimited " + token.symbol : amount(units, token)
+
+const NETWORK = row("Network", "Base (chain ID 8453)")
+const WALLET_FEE_NOTE = "The fee is priced at the current block. Your wallet sets the final fee and may show a higher maximum."
+
+function feeRows(plan: Plan): Row[] {
+  return [
+    row(
+      "Estimated execution fee",
+      eth(plan.execution) + " (" + plan.gas + " gas × (" + gwei(plan.fees.baseFee) + " base + " + gwei(plan.fees.tip) +
+      " priority) at block " + plan.fees.block + ")"
+    ),
+    row("L1 data fee, at most", plan.l1Fee === null ? "Unavailable: the GasPriceOracle did not answer" : eth(plan.l1Fee))
+  ]
+}
+
+function reviewed(title: string, confirm: string, rows: ReadonlyArray<Row>, plan: Plan, call: ReviewedCall, notes: ReadonlyArray<string>): Outcome {
+  const review: Review = { title, confirm, rows: [NETWORK, ...rows, ...feeRows(plan)] }
+  return { report: { title, rows: [], notes: [...notes, WALLET_FEE_NOTE], handoffs: [], review }, call }
+}
+
+function indexed<A>(work: () => Promise<A>) {
+  return Effect.tryPromise({
+    try: work,
+    catch: (cause) => fail(cause instanceof Error && cause.message !== "" ? cause.message : "Base activity could not be read.")
+  })
+}
+
+effect function connected(ctx: Context) {
+  if (ctx.account === null) throw fail("Connect a wallet on Base first.")
+  return ctx.account
+}
+
+/** The address a report is about: the typed address or Basename, else the connected account. */
+effect function subject(ctx: Context, key: string) {
+  const typed = (ctx.values[key] ?? "").trim()
+  if (typed !== "") return try resolveTarget(typed)
+  if (ctx.account === null) throw fail("Enter an address or a Basename, or connect a wallet.")
+  return { address: ctx.account, name: "" }
+}
+
+/** The token a choice field names. Null is native ETH. Registry tokens are attested first. */
+effect function chosen(ctx: Context, key: string) {
+  const id = ctx.values[key] ?? ""
+  if (id === "eth") return null
+  const token = (try Effect.try(() => tokenById(id)))
+  if (token === null) throw fail("Choose a token.")
+  try attestToken(token)
+  return token
+}
+
+/** A token typed as a verified symbol or as an address. */
+effect function tokenInput(text: string) {
+  const known = (try Effect.try(() => tokenById(text.trim())))
+  return known !== null ? known.address : try parseAddress(text)
+}
+
+/** A primary name is decoration on most reports: a failed read shows as unknown, not as none. */
+effect function primaryName(address: string) {
+  return primaryBasename(address) catch () => null
+}
+
+effect function metaOrNull(token: string) {
+  return tokenMeta(token) catch () => null
+}
+
+/** Chainlink's ETH price, or null when the feed is unreadable or older than two hours. */
+effect function freshEthUsd(now: number) {
+  const quote = ethUsd() catch () => null
+  if (quote === null) return null
+  const age = (try Effect.try(() => BigInt(now))) - quote.updatedAt
+  if (quote.updatedAt === 0n || age < 0n || age > 7200n) return null
+  return quote
+}
+
+function nameRow(name: string | null): Row {
+  return row("Primary Basename", name === null ? "Could not be read" : name === "" ? "None set" : name)
+}
+
+// ---------------------------------------------------------------------------
+// Look up
+// ---------------------------------------------------------------------------
+
+effect function explorerReport(ctx: Context) {
+  const query = (ctx.values["query"] ?? "").trim()
+  if (TX_HASH.test(query)) {
+    const receipt = try receiptSummary(query.toLowerCase())
+    if (receipt === null) throw fail("Base has no mined transaction with this hash. It may be pending, or on another network.")
+    return done("Transaction", [
+      row("Hash", query.toLowerCase(), "mono"),
+      row("Status", receipt.status === "succeeded" ? "Succeeded" : "Reverted", receipt.status === "succeeded" ? "ok" : "warn"),
+      row("Block", receipt.block.toString()),
+      receipt.from === null ? row("From", "Not reported") : linked("From", receipt.from),
+      receipt.to === null ? row("To", "Contract creation") : linked("To", receipt.to)
+    ], ["Read from Base. Open either address for its history."])
+  }
+  const target = try subject(ctx, "query")
+  const summary = try accountSummary(target.address)
+  const name = target.name !== "" ? target.name : try primaryName(target.address)
+  const kind = summary.kind === "wallet" ? "Wallet (no contract code)"
+    : summary.kind === "delegated" ? "Wallet delegating to " + summary.delegate + " (EIP-7702)"
+    : "Contract (" + summary.codeBytes + " bytes of code)"
+  return done("Address", [
+    linked("Address", target.address, try checksumAddress(target.address)),
+    nameRow(name),
+    row("Type", kind),
+    row("ETH balance", eth(summary.balance)),
+    row("Transactions sent", summary.nonce.toString()),
+    row("Explorer", "Open " + (try Effect.try(() => shortAddress(target.address))) + " in the explorer", "", (try Effect.try(() => explorerLink(target.address))))
+  ], ["Read from Base at the latest block."])
+}
+
+effect function tokensReport(ctx: Context) {
+  const query = (ctx.values["query"] ?? "").trim()
+  if (/^0x/i.test(query)) {
+    const address = try parseAddress(query)
+    const meta = try tokenMeta(address)
+    const known = (try Effect.try(() => tokenByAddress(address)))
+    const imitated = TOKENS.find(token => token.symbol.toLowerCase() === meta.symbol.toLowerCase() && token.address !== address)
+    const rows = [
+      row("Name", meta.name),
+      row("Symbol", meta.symbol),
+      row("Decimals", meta.decimals.toString()),
+      row("Total supply", amount(meta.totalSupply, meta)),
+      linked("Contract", address, try checksumAddress(address)),
+      known !== null
+        ? row("Verified list", "Yes. This is the published " + known.symbol + " address (" + known.source + ").", "ok")
+        : imitated !== undefined
+        ? row("Verified list", "No. It reports the symbol " + meta.symbol + ", but the published " + imitated.symbol + " contract is " + imitated.address + ".", "warn")
+        : row("Verified list", "Not on this app's short list. That says nothing about the token either way.")
+    ]
+    if (ctx.account !== null) rows.push(row("Your balance", amount(try tokenBalance(address, ctx.account), meta)))
+    return done(meta.symbol, rows, ["Name, symbol, decimals and supply are what the contract itself reports on Base. A contract can report anything."])
+  }
+  const text = query.toLowerCase()
+  const rows: Row[] = []
+  for (const token of TOKENS) {
+    if (text === "" || token.id.includes(text) || token.name.toLowerCase().includes(text)) {
+      rows.push(picked(token.symbol + " · verified", token.name + " · " + token.address, { query: token.address }, "ok"))
+    }
+  }
+  const notes = ["Press a token to read it from Base."]
+  if (text !== "") {
+    const hits = indexed(() => ctx.indexer.searchTokens(query)) catch (cause) => reasonOf(cause)
+    if (typeof hits === "string") notes.push(hits)
+    else {
+      for (const hit of hits.slice(0, 8)) {
+        if ((try Effect.try(() => tokenByAddress(hit.address))) !== null) continue
+        const imitation = TOKENS.some(token => token.symbol.toLowerCase() === hit.symbol.toLowerCase())
+        rows.push(picked(
+          (hit.symbol || "No symbol") + (imitation ? " · not the verified " + hit.symbol : " · unverified"),
+          (hit.name || "No name") + " · " + hit.address, { query: hit.address }, imitation ? "warn" : ""
+        ))
+      }
+      notes.push(ctx.indexer.scope ? "Search covers verified tokens. Paste any other token contract to look it up." : "Unverified token names come from the index provider.")
+    }
+  }
+  if (rows.length === 0) throw fail("No token matches \"" + query.slice(0, 40) + "\". Paste the token's contract address instead.")
+  return done(text === "" ? "Verified tokens" : "Tokens matching " + query.slice(0, 40), rows, notes)
+}
+
+effect function gasReport(ctx: Context) {
+  const typed = (ctx.values["gas"] ?? "").trim() || "21000"
+  if (!/^\d{1,9}$/.test(typed)) throw fail("Enter a whole number of gas units.")
+  const units = try Effect.try(() => BigInt(typed))
+  if (units < 21000n) throw fail("Enter at least 21000 gas units.")
+  const fees = try feeSnapshot()
+  const perGas = fees.baseFee + fees.tip
+  const l1 = try l1FeeUpperBound(120n)
+  const price = try freshEthUsd(ctx.now)
+  const priced = (wei: bigint) => eth(wei) + (price === null ? "" : " (about $" + formatUnits(wei * price.price / 10n ** 20n, 6) + ")")
+  const rows = [
+    row("Block", fees.block.toString()),
+    row("Base fee", gwei(fees.baseFee)),
+    row("Priority fee", gwei(fees.tip)),
+    row("ETH transfer, 21000 gas", priced(21000n * perGas)),
+    ...(units === 21000n ? [] : [row("Your transaction, " + units + " gas", priced(units * perGas))]),
+    row("L1 data fee for a small transaction, at most", l1 === null ? "Unavailable: the GasPriceOracle did not answer" : priced(l1))
+  ]
+  if (ctx.account !== null) {
+    const balance = try ethBalance(ctx.account)
+    const each = units * perGas + (l1 ?? 0n)
+    rows.push(row("Your ETH", eth(balance) + (each === 0n ? "" : ", enough for " + (balance / each) + " such transactions")))
+  }
+  return done("Base network fees", rows, [
+    "Execution fee = gas × (base fee + priority fee), from the latest block header and the node's priority fee suggestion.",
+    "Every Base transaction also pays an L1 data fee for posting its bytes to Ethereum. The figure is the GasPriceOracle's upper bound for about 120 bytes.",
+    price === null ? "Dollar values are hidden: the Chainlink ETH / USD feed was unreadable or older than two hours."
+      : "Dollar values use Chainlink ETH / USD at " + dollars(price.price) + ", updated " + (try Effect.try(() => utc(price.updatedAt))) + ".",
+    "Fees change every block. Enter the gas amount your wallet shows to price a specific transaction."
+  ])
+}
+
+effect function basenamesReport(ctx: Context) {
+  const query = (ctx.values["query"] ?? "").trim()
+  if (query === "") throw fail("Enter a Basename or an address.")
+  let name = ""
+  const rows: Row[] = []
+  if (/^0x/i.test(query)) {
+    const address = try parseAddress(query)
+    name = try primaryBasename(address)
+    rows.push(linked("Address", address, try checksumAddress(address)))
+    if (name === "") {
+      rows.push(row("Primary Basename", "None. Either no reverse record is set, or it does not resolve back to this address."))
+      return done("Basename of " + (try Effect.try(() => shortAddress(address))), rows, ["Read from the Basenames resolver on Base."], [(try Effect.try(() => basenameHandoff("", false)))])
+    }
+    rows.push(row("Primary Basename", name, "ok"))
+  } else {
+    const normal = (try Effect.try(() => normalizeBasename(query)))
+    if (normal === null) throw fail("Basenames here may use a-z, 0-9 and hyphens, with 3 to 63 characters. Other names need a normalization step this app does not perform.")
+    name = normal
+  }
+  const now = (try Effect.try(() => BigInt(ctx.now)))
+  const record = try basenameRecord(name, now)
+  const live = record.expires > now
+  rows.push(row("Name", name))
+  rows.push(
+    record.expires === 0n ? row("Status", "Not registered")
+      : live ? row("Status", "Registered", "ok")
+      : row("Status", record.available ? "Expired and available again" : "Expired, in its grace period. Only the previous owner can renew it.", "warn")
+  )
+  if (record.expires !== 0n) rows.push(row(live ? "Expires" : "Expired", (try Effect.try(() => utc(record.expires)))))
+  if (record.owner !== null) rows.push(linked("Owner", record.owner))
+  if (live) {
+    rows.push(record.address === null ? row("Resolves to", "No address record is set") : linked("Resolves to", record.address))
+    if (record.address !== null) {
+      const primary = try primaryName(record.address)
+      rows.push(row("Primary name of that address", primary === null ? "Could not be read" : primary === name ? "Yes" : primary === "" ? "No. That address has no primary name." : "No. Its primary name is " + primary + "."))
+    }
+  }
+  if (record.available) {
+    rows.push(row("Available", "Yes", "ok"))
+    rows.push(row("Price for one year", record.yearPrice === null ? "Could not be read" : eth(record.yearPrice)))
+  }
+  return done(name, rows, [
+    "Read from the Basenames registry, registrar and controller on Base.",
+    ...(record.available ? ["The price is the controller's registerPrice for 365 days. base.org applies any discount you qualify for and is the place to register."] : [])
+  ], [(try Effect.try(() => basenameHandoff(name, live)))])
+}
+
+// ---------------------------------------------------------------------------
+// Pay
+// ---------------------------------------------------------------------------
+
+effect function sendReport(ctx: Context) {
+  const from = try connected(ctx)
+  const asset = try chosen(ctx, "asset")
+  if (asset !== null && asset.address !== USDC.address) throw fail("Send supports ETH and USDC.")
+  const target = try resolveTarget(ctx.values["to"] ?? "")
+  const unit = asset ?? { decimals: 18, symbol: "ETH" }
+  const units = (try Effect.try(() => parseUnits(ctx.values["amount"] ?? "", unit.decimals)))
+  if (units === null) throw fail("Enter an amount above zero with at most " + unit.decimals + " decimal places.")
+  if (target.address === from) throw fail("The recipient is your own address.")
+  const contract = (try Effect.try(() => tokenByAddress(target.address)))
+  if (contract !== null) throw fail("That address is the " + contract.symbol + " token contract, not a person. Funds sent to it are lost.")
+  const balance = asset === null ? try ethBalance(from) : try tokenBalance(asset.address, from)
+  if (balance < units) throw fail("You hold " + amount(balance, unit) + ", less than the " + amount(units, unit) + " to send.")
+  const call = asset === null ? (try Effect.try(() => sendEthCall(target.address, units))) : (try Effect.try(() => sendUsdcCall(target.address, units)))
+  const plan = try planCall(from, call)
+  const recipient = try accountSummary(target.address)
+  const to = try checksumAddress(target.address)
+  const rows = [
+    linked("From", from, try checksumAddress(from)),
+    linked("To", target.address, target.name === "" ? to : target.name + " (" + to + ")"),
+    row("Amount", amount(units, unit)),
+    asset === null ? row("Transaction", "A plain ETH transfer with no contract call")
+      : row("Transaction", "transfer(recipient, amount) on the USDC contract " + asset.address),
+    recipient.kind === "contract"
+      ? row("Recipient type", "A contract. Send only if you know it accepts " + unit.symbol + ".", "warn")
+      : row("Recipient type", recipient.nonce === 0n && recipient.balance === 0n ? "A wallet with no activity on Base yet. Check the address." : "A wallet", recipient.nonce === 0n && recipient.balance === 0n ? "warn" : ""),
+    row("Balance after", asset === null
+      ? "About " + eth(plan.eth - units - plan.execution - (plan.l1Fee ?? 0n))
+      : amount(balance - units, unit))
+  ]
+  return reviewed("Review this payment", "Send " + amount(units, unit), rows, plan, call, [
+    "Base simulated this transfer from your account and it succeeded. A sent payment cannot be reversed."
+  ])
+}
+
+effect function receiveReport(ctx: Context) {
+  const account = try connected(ctx)
+  const address = try checksumAddress(account)
+  try attestToken(USDC)
+  return done("Receive on Base", [
+    linked("Your address", account, address),
+    nameRow(try primaryName(account)),
+    NETWORK,
+    row("Wallet link (EIP-681)", "ethereum:" + address + "@8453", "mono"),
+    row("ETH balance", eth(try ethBalance(account))),
+    row("USDC balance", amount(try tokenBalance(USDC.address, account), USDC))
+  ], [
+    "Share the address or your Basename. The same address receives ETH, USDC and every other Base token.",
+    "Funds sent to this address on another network do not arrive on Base. Ask the sender to choose Base."
+  ])
+}
+
+effect function requestReport(ctx: Context) {
+  const units = (try Effect.try(() => parseUnits(ctx.values["amount"] ?? "", USDC.decimals)))
+  if (units === null) throw fail("Enter a USDC amount above zero with at most 6 decimal places.")
+  const typed = (ctx.values["to"] ?? "").trim()
+  const payee = typed === "" ? { address: try connected(ctx), name: "" } : try resolveTarget(typed)
+  try attestToken(USDC)
+  const balance = try tokenBalance(USDC.address, payee.address)
+  const key = "request:" + payee.address + ":" + units
+  const before = ctx.memory.get(key)
+  if (before === undefined) ctx.memory.set(key, balance.toString())
+  const received = balance - (before === undefined ? balance : (try Effect.try(() => BigInt(before))))
+  const address = try checksumAddress(payee.address)
+  const token = try checksumAddress(USDC.address)
+  const share = ctx.link("send", { asset: "usdc", to: address, amount: (try Effect.try(() => formatUnits(units, USDC.decimals))) })
+  return done("Request " + amount(units, USDC), [
+    row("Request", amount(units, USDC) + " on Base"),
+    linked("Pay to", payee.address, payee.name === "" ? address : payee.name + " (" + address + ")"),
+    row("Payment link", share, "mono"),
+    row("Wallet link (EIP-681)", "ethereum:" + token + "@8453/transfer?address=" + address + "&uint256=" + units, "mono"),
+    row("Payee USDC balance now", amount(balance, USDC)),
+    before === undefined
+      ? row("Status", "Created. Press Create request again to check for payment.")
+      : received >= units ? row("Status", "Balance increased by " + amount(received, USDC) + " since this request was created.", "ok")
+      : row("Status", "Balance increase: " + amount(received < 0n ? 0n : received, USDC) + " of " + amount(units, USDC) + ".")
+  ], [
+    "The payment link opens Send with the recipient and amount filled in. The payer reviews and signs in their own wallet.",
+    "Status compares USDC balances. Any transfer can change the balance. No payment receipt is matched to this request."
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// Hold
+// ---------------------------------------------------------------------------
+
+effect function portfolioReport(ctx: Context) {
+  const owner = try subject(ctx, "address")
+  const balance = try ethBalance(owner.address)
+  const price = try freshEthUsd(ctx.now)
+  const rows = [linked("Address", owner.address, owner.name === "" ? owner.address : owner.name + " (" + owner.address + ")"), row("ETH", (try Effect.try(() => formatUnits(balance, 18))))]
+  if (price !== null) rows.push(row("ETH value", dollars(balance * price.price / 10n ** 18n) + " at " + dollars(price.price) + " per ETH"))
+  for (const token of TOKENS) {
+    try attestToken(token)
+    const held = try tokenBalance(token.address, owner.address)
+    if (held > 0n || token.id === "usdc") rows.push(row(token.symbol + " · verified", (try Effect.try(() => formatUnits(held, token.decimals))), "ok", (try Effect.try(() => explorerLink(token.address)))))
+  }
+  const notes = [
+    "Verified-token balances and ETH are read from Base at the latest block.",
+    price === null ? "No dollar value is shown: the Chainlink ETH / USD feed was unreadable or older than two hours."
+      : "The ETH value uses Chainlink ETH / USD, updated " + (try Effect.try(() => utc(price.updatedAt))) + ". Token values are not priced."
+  ]
+  const others = indexed(() => ctx.indexer.tokens(owner.address)) catch (cause) => reasonOf(cause)
+  if (typeof others === "string") notes.push(others + " Only verified tokens are listed.")
+  else {
+    let shown = 0
+    for (const token of others) {
+      if (shown === 20) break
+      if ((try Effect.try(() => tokenByAddress(token.address))) !== null) continue
+      const held = tokenBalance(token.address, owner.address) catch () => null
+      if (held === null || held === 0n) continue
+      shown += 1
+      rows.push(row((token.symbol || (try Effect.try(() => shortAddress(token.address)))) + " · unverified", (try Effect.try(() => trimUnits(held, token.decimals, 8))), "", (try Effect.try(() => explorerLink(token.address)))))
+    }
+    notes.push("Additional tokens report their own symbol and decimals. Anyone can send them to an address.")
+    indexRange(ctx,"portfolio",owner.address,rows,notes)
+  }
+  return done("Portfolio", rows, notes)
+}
+
+effect function historyReport(ctx: Context) {
+  const owner = try subject(ctx, "address")
+  const summary = try accountSummary(owner.address)
+  const sent = try indexed(() => ctx.indexer.transactions(owner.address))
+  const rows = [
+    linked("Address", owner.address),
+    row("Transactions sent", summary.nonce.toString() + " (read from Base)")
+  ]
+  for (const item of sent.slice(0, 15)) {
+    const outgoing = item.from === owner.address
+    const other = outgoing ? item.to : item.from
+    const what = (outgoing ? "Sent " : "Received ") + (try Effect.try(() => trimUnits(item.wei, 18, 8))) + " ETH" +
+      (other === null ? " · created a contract" : (outgoing ? " to " : " from ") + (try Effect.try(() => shortAddress(other)))) +
+      (item.method === "" ? "" : " · " + item.method) + (item.ok ? "" : " · failed")
+    rows.push(row((try Effect.try(() => utc(item.time))), what, item.ok ? "" : "warn", (try Effect.try(() => explorerLink(item.hash)))))
+  }
+  const notes = ["Open a transaction to see its receipt and logs."]
+  const transfers = indexed(() => ctx.indexer.transfers(owner.address)) catch (cause) => reasonOf(cause)
+  if (typeof transfers === "string") notes.push("Token transfers are missing: " + transfers)
+  else {
+    for (const item of transfers.slice(0, 15)) {
+      const outgoing = item.from === owner.address
+      const known = (try Effect.try(() => tokenByAddress(item.token)))
+      const symbol = known !== null ? known.symbol : (item.symbol || (try Effect.try(() => shortAddress(item.token)))) + " (unverified)"
+      rows.push(row(
+        (try Effect.try(() => utc(item.time))),
+        (outgoing ? "Sent " : "Received ") + (try Effect.try(() => trimUnits(item.units, item.decimals, 8))) + " " + symbol +
+        (outgoing ? " to " + (try Effect.try(() => shortAddress(item.to))) : " from " + (try Effect.try(() => shortAddress(item.from)))),
+        "", (try Effect.try(() => explorerLink(item.hash)))
+      ))
+    }
+  }
+  if (rows.length === 2) notes.push("No matching activity in this range.")
+  indexRange(ctx,"history",owner.address,rows,notes)
+  return done("History", rows, notes)
+}
+
+effect function collectiblesReport(ctx: Context) {
+  const owner = try subject(ctx, "address")
+  const found = try indexed(() => ctx.indexer.nfts(owner.address))
+  const rows = [linked("Address", owner.address)]
+  let stale = 0
+  for (const item of found.slice(0, 24)) {
+    let state = ctx.indexer.scope ? "held at the scanned snapshot" : "ownership not checked"
+    let tone = ""
+    if (rows.length <= 12) {
+      const owned = item.standard === "ERC-721"
+        ? try ownsNft(item.collection, item.id, owner.address)
+        : try holdsEdition(item.collection, item.id, owner.address)
+      if (owned === false) { stale += 1; continue }
+      if (owned === true) { state = "ownership confirmed on Base"; tone = "ok" }
+    }
+    const id = item.id.toString()
+    rows.push(row(
+      item.name || (try Effect.try(() => shortAddress(item.collection))),
+      "#" + (id.length > 24 ? id.slice(0, 24) + "…" : id) + " · " + item.standard + " · " + state, tone, (try Effect.try(() => explorerLink(item.collection)))
+    ))
+  }
+  const notes = ["The first twelve items are rechecked against the collection contract at the latest block."]
+  if (stale > 0) notes.push(stale + " indexed item" + (stale === 1 ? " was" : "s were") + " left out because Base says this address no longer holds " + (stale === 1 ? "it." : "them."))
+  if (found.length === 0) notes.push("No held collectibles discovered in this range.")
+  indexRange(ctx,"collectibles",owner.address,rows,notes)
+  notes.push("Images are not loaded: NFT media lives on servers this app does not vouch for. Collection names are unverified.")
+  return done("Collectibles", rows, notes)
+}
+
+effect function holdsEdition(collection: string, id: bigint, owner: string) {
+  const held = readUint(collection, "balanceOf(address,uint256)", [(try Effect.try(() => addressWord(owner))), (try Effect.try(() => word(id)))], "The balance") catch () => null
+  return held === null ? null : held > 0n
+}
+
+// ---------------------------------------------------------------------------
+// Trade
+// ---------------------------------------------------------------------------
+
+effect function swapReport(ctx: Context) {
+  const input = try chosen(ctx, "from")
+  const output = try chosen(ctx, "to")
+  const from = input ?? { ...WETH, symbol: "ETH" }
+  const to = output ?? { ...WETH, symbol: "ETH" }
+  if (from.address === to.address) {
+    throw fail(input === null || output === null ? "ETH and WETH convert one to one. Use Wrap ETH or Unwrap WETH." : "Choose two different tokens.")
+  }
+  if (input === null || output === null) {
+    try attestToken(WETH)
+  }
+  const amountIn = (try Effect.try(() => parseUnits(ctx.values["amount"] ?? "", from.decimals)))
+  if (amountIn === null) throw fail("Enter an amount above zero with at most " + from.decimals + " decimal places.")
+  const quotes = try quoteExactInput(from.address, to.address, amountIn)
+  const fees = try feeSnapshot()
+  let best = quotes[0]
+  for (const quote of quotes) if (best === undefined || quote.amountOut > best.amountOut) best = quote
+  if (best === undefined) throw fail("No Uniswap v3 pool on Base can fill " + amount(amountIn, from) + " for " + to.symbol + ". Nothing is quoted.")
+  const rate = best.amountOut * 10n ** (try Effect.try(() => BigInt(from.decimals))) * 100000000n / (amountIn * 10n ** (try Effect.try(() => BigInt(to.decimals))))
+  const rows = [
+    row("You pay", amount(amountIn, from)),
+    row("Best single-pool quote", amount(best.amountOut, to), "ok"),
+    row("Rate", "1 " + from.symbol + " = " + (try Effect.try(() => formatUnits(rate, 8))) + " " + to.symbol),
+    ...quotes.map(quote => row(tier(quote.fee) + " pool", amount(quote.amountOut, to), "", explorerLink(quote.pool)))
+  ]
+  if (ctx.account !== null) {
+    const held = input === null ? try ethBalance(ctx.account) : try tokenBalance(input.address, ctx.account)
+    rows.push(row("Your " + from.symbol, amount(held, from) + (held < amountIn ? ". Less than the amount to swap." : ""), held < amountIn ? "warn" : ""))
+  }
+  return done("Swap quote", rows, [
+    "Read from Uniswap v3 QuoterV2 on Base at block " + fees.block + ". Each row is what that one pool pays out for your exact amount, after its fee.",
+    "It is a quote, not an order. The price moves with every trade, and Uniswap's router may find a better route across pools. Nothing was traded.",
+    "Uniswap shows the final amount, its own interface fee and your slippage limit before you sign there."
+  ], [(try Effect.try(() => swapHandoff(input, output, formatUnits(amountIn, from.decimals))))])
+}
+
+effect function wrapReport(ctx: Context) {
+  const from = try connected(ctx)
+  try attestToken(WETH)
+  const units = (try Effect.try(() => parseUnits(ctx.values["amount"] ?? "", 18)))
+  if (units === null) throw fail("Enter an ETH amount above zero with at most 18 decimal places.")
+  const call = (try Effect.try(() => wrapCall(units)))
+  const plan = try planCall(from, call)
+  return reviewed("Review this wrap", "Wrap " + eth(units), [
+    linked("Account", from),
+    row("You pay", eth(units)),
+    row("You receive", (try Effect.try(() => formatUnits(units, 18))) + " WETH, one for one"),
+    row("Transaction", "deposit() on the WETH contract " + WETH.address),
+    row("ETH after", "About " + eth(plan.eth - units - plan.execution - (plan.l1Fee ?? 0n)))
+  ], plan, call, ["WETH is Base's canonical wrapped ETH predeploy. It always converts one for one, with no rate and no fee beyond gas."])
+}
+
+effect function unwrapReport(ctx: Context) {
+  const from = try connected(ctx)
+  try attestToken(WETH)
+  const units = (try Effect.try(() => parseUnits(ctx.values["amount"] ?? "", 18)))
+  if (units === null) throw fail("Enter a WETH amount above zero with at most 18 decimal places.")
+  const held = try tokenBalance(WETH.address, from)
+  if (held < units) throw fail("You hold " + amount(held, WETH) + ", less than the " + amount(units, WETH) + " to unwrap.")
+  const call = (try Effect.try(() => unwrapCall(units)))
+  const plan = try planCall(from, call)
+  return reviewed("Review this unwrap", "Unwrap " + amount(units, WETH), [
+    linked("Account", from),
+    row("You pay", amount(units, WETH)),
+    row("You receive", eth(units) + ", one for one"),
+    row("Transaction", "withdraw(amount) on the WETH contract " + WETH.address),
+    row("WETH after", amount(held - units, WETH))
+  ], plan, call, ["WETH is Base's canonical wrapped ETH predeploy. It always converts one for one, with no rate and no fee beyond gas."])
+}
+
+// ---------------------------------------------------------------------------
+// Move
+// ---------------------------------------------------------------------------
+
+effect function bridgeReport(ctx: Context) {
+  const token = try chosen(ctx, "token")
+  const rows: Row[] = []
+  const notes: string[] = []
+  if (token === null) {
+    rows.push(row("ETH", "Moves through Base's native bridge. It is ETH on both sides.", "ok"))
+  } else if (token.address === WETH.address) {
+    rows.push(row("WETH", "Base's own wrapped ETH. Unwrap it to ETH first, then bridge ETH."))
+  } else {
+    const remote = try nativeBridgeRoute(token.address)
+    if (remote !== null) {
+      rows.push(row(token.symbol, "A native-bridge token. The bridge burns it on Base and releases the Ethereum token.", "ok"))
+      rows.push(row("Ethereum token", remote, "mono"))
+      notes.push("The Ethereum address is read from the Base token contract, which names " + CONTRACTS.l2StandardBridge.address + " as its bridge.")
+    } else {
+      rows.push(row(token.symbol, "No native bridge route was reported for this token.", "warn"))
+      rows.push(row("Route", token.address === USDC.address
+        ? "Circle's CCTP burns USDC on one chain and mints it on the other. Use a bridge that names CCTP for this token."
+        : "Use the route its issuer documents."))
+    }
+  }
+  if (ctx.account !== null) {
+    const held = token === null ? try ethBalance(ctx.account) : try tokenBalance(token.address, ctx.account)
+    rows.push(row("Your balance on Base", amount(held, token ?? { decimals: 18, symbol: "ETH" })))
+  }
+  notes.push("Deposits from Ethereum usually arrive within minutes. A native-bridge withdrawal to Ethereum takes about seven days and needs two more Ethereum transactions to prove and finalize it.")
+  notes.push("Superbridge is an interface to that same native bridge. Check the token, amount and destination there before you sign.")
+  return done("Bridge route", rows, notes, [(try Effect.try(() => bridgeHandoff()))])
+}
+
+effect function buyReport(ctx: Context) {
+  const { address: account } = try subject(ctx,"address")
+  const token = try chosen(ctx, "asset")
+  const unit = token ?? { decimals: 18, symbol: "ETH" }
+  const balance = token === null ? try ethBalance(account) : try tokenBalance(token.address, account)
+  const key = "buy:" + account + ":" + unit.symbol
+  const before = ctx.memory.get(key)
+  if (before === undefined) ctx.memory.set(key, balance.toString())
+  const arrived = balance - (before === undefined ? balance : (try Effect.try(() => BigInt(before))))
+  const fees = try feeSnapshot()
+  const each = 100000n * (fees.baseFee + fees.tip) + ((try l1FeeUpperBound(200n)) ?? 0n)
+  const gas = token === null ? balance : try ethBalance(account)
+  const rows = [
+    linked("Deposit address", account, try checksumAddress(account)),
+    row("Network", "Base (chain ID 8453). Buy or withdraw on Base only."),
+    ...(token === null ? [] : [linked(token.symbol + " contract", token.address)]),
+    row(unit.symbol + " balance now", amount(balance, unit)),
+    before === undefined ? row("Arrival", "Tracking started. Press Check funding again after you buy.")
+      : arrived > 0n ? row("Arrival", amount(arrived, unit) + " arrived since the first check.", "ok")
+      : row("Arrival", "Nothing new has arrived since the first check."),
+    each === 0n || gas / each > 0n
+      ? row("ETH for gas", eth(gas) + (each === 0n ? "" : ", enough for about " + (gas / each) + " transactions of 100000 gas at current fees"))
+      : row("ETH for gas", eth(gas) + ". One 100000-gas transaction costs about " + eth(each) + " right now. Add a little ETH to move tokens.", "warn")
+  ]
+  return done("Fund this address", rows, [
+    "Buy on an exchange or onramp, then withdraw to the deposit address above on the Base network.",
+    "This app passes nothing to the seller and never sees your payment details. Paste the address there yourself and check it."
+  ], [(try Effect.try(() => buyHandoff()))])
+}
+
+// ---------------------------------------------------------------------------
+// Earn
+// ---------------------------------------------------------------------------
+
+effect function lendReport(ctx: Context) {
+  const asset = try chosen(ctx, "asset")
+  if (asset === null) throw fail("Choose a token. Aave holds ETH as WETH.")
+  const reserve = try aaveReserve(asset.address)
+  if (reserve === null) throw fail("Aave V3 on Base does not list " + asset.symbol + ".")
+  const fees = try feeSnapshot()
+  const rows = [
+    row("Supply rate", (try Effect.try(() => rayPercent(reserve.supplyRate))) + " a year, variable", "ok"),
+    row("Total supplied", amount(reserve.supplied, asset)),
+    linked("Aave receipt token", reserve.aToken)
+  ]
+  if (ctx.account !== null) {
+    rows.push(row("In your wallet", amount(try tokenBalance(asset.address, ctx.account), asset)))
+    rows.push(row("You have supplied", amount(try tokenBalance(reserve.aToken, ctx.account), asset)))
+  }
+  return done("Lend " + asset.symbol + " on Aave V3", rows, [
+    "Read from the Aave V3 Pool on Base at block " + fees.block + ".",
+    "The rate is the pool's current liquidityRate: an annual rate before compounding. It moves whenever borrowing demand changes and is not a promise.",
+    "Supplying needs an approval and a supply transaction. Aave's own interface prepares both and shows the risks."
+  ], [(try Effect.try(() => aaveHandoff(asset, "supply")))])
+}
+
+effect function borrowReport(ctx: Context) {
+  const asset = try chosen(ctx, "asset")
+  if (asset === null) throw fail("Choose a token. Aave lends ETH as WETH.")
+  const reserve = try aaveReserve(asset.address)
+  if (reserve === null) throw fail("Aave V3 on Base does not list " + asset.symbol + ".")
+  const rows = [row(asset.symbol + " borrow rate", (try Effect.try(() => rayPercent(reserve.borrowRate))) + " a year, variable")]
+  const typed = (ctx.values["address"] ?? "").trim()
+  if (typed !== "" || ctx.account !== null) {
+    const owner = try subject(ctx, "address")
+    const position = try aaveAccount(owner.address)
+    rows.push(linked("Account", owner.address))
+    rows.push(row("Collateral", dollars(position.collateral)))
+    rows.push(row("Debt", dollars(position.debt)))
+    rows.push(row("Available to borrow", dollars(position.available)))
+    rows.push(row("Maximum loan to value", (try Effect.try(() => formatUnits(position.ltv, 2))) + "%"))
+    rows.push(row("Liquidation threshold", (try Effect.try(() => formatUnits(position.liquidationThreshold, 2))) + "%"))
+    rows.push(position.debt === 0n ? row("Health factor", "No debt")
+      : row("Health factor", (try Effect.try(() => formatUnits(position.healthFactor / 100000000000000n, 4))) + (position.healthFactor < 1100000000000000000n ? ". Close to liquidation at 1." : ""),
+        position.healthFactor < 1100000000000000000n ? "warn" : "ok"))
+  } else {
+    rows.push(row("Your position", "Connect a wallet or enter an address to read collateral, debt and health factor."))
+  }
+  return done("Borrow on Aave V3", rows, [
+    "Read from the Aave V3 Pool on Base. Dollar figures use Aave's own price oracle, the one that decides liquidations.",
+    "A position is liquidated when its health factor falls below 1. The rate is variable and is not a promise."
+  ], [(try Effect.try(() => aaveHandoff(asset, "borrow")))])
+}
+
+effect function liquidityReport(ctx: Context) {
+  const first = try chosen(ctx, "a")
+  const second = try chosen(ctx, "b")
+  const a = first ?? { ...WETH, symbol: "ETH" }
+  const b = second ?? { ...WETH, symbol: "ETH" }
+  if (a.address === b.address) throw fail("Choose two different tokens. ETH and WETH share one pool side.")
+  if (first === null || second === null) {
+    try attestToken(WETH)
+  }
+  const states = try poolStates(a.address, b.address)
+  if (states.length === 0) throw fail("No Uniswap v3 pool exists for " + a.symbol + " and " + b.symbol + " on Base.")
+  const rows: Row[] = []
+  const q = 1n << 192n
+  for (const state of states) {
+    const [heldA, heldB] = try Effect.all([tokenBalance(a.address, state.pool), tokenBalance(b.address, state.pool)], {concurrency: 2})
+    const square = state.sqrtPriceX96 * state.sqrtPriceX96
+    const forward = a.address < b.address
+    const top = (forward ? square : q) * 10n ** (try Effect.try(() => BigInt(a.decimals))) * 100000000n
+    const bottom = (forward ? q : square) * 10n ** (try Effect.try(() => BigInt(b.decimals)))
+    const price = bottom === 0n ? "no price yet" : "1 " + a.symbol + " = " + (try Effect.try(() => formatUnits(top / bottom, 8))) + " " + b.symbol
+    rows.push(row(
+      tier(state.fee) + " pool",
+      price + " · holds " + (try Effect.try(() => trimUnits(heldA, a.decimals, 4))) + " " + a.symbol + " and " +
+      (try Effect.try(() => trimUnits(heldB, b.decimals, 4))) + " " + b.symbol +
+      (state.liquidity === 0n ? " · no liquidity in range" : ""),
+      state.liquidity === 0n ? "warn" : "", (try Effect.try(() => explorerLink(state.pool)))
+    ))
+  }
+  if (ctx.account !== null) {
+    rows.push(row("Your Uniswap v3 positions", (try positionCount(ctx.account)).toString() + " position NFTs across all pairs"))
+  }
+  return done(a.symbol + " / " + b.symbol + " pools", rows, [
+    "Read from the Uniswap v3 factory and each pool on Base. The price is the pool's current price; holdings are the tokens the pool contract holds.",
+    "No yield is shown: fee income depends on your price range and future volume, and cannot be read from the chain.",
+    "A position outside the current price earns nothing and can lose value against holding. Uniswap shows the range and deposit before you sign there."
+  ], [(try Effect.try(() => liquidityHandoff(first, second)))])
+}
+
+// ---------------------------------------------------------------------------
+// Secure
+// ---------------------------------------------------------------------------
+
+interface LiveAllowance {
+  readonly token: string
+  readonly spender: string
+  readonly units: bigint
+  readonly symbol: string
+  readonly decimals: number
+  readonly verified: boolean
+}
+
+const SCAN_LIMIT = 40
+
+/** Approval logs identify spender candidates. The current allowance determines the result. */
+effect function scanAllowances(ctx: Context, owner: string) {
+  const pairs = try indexed(() => ctx.indexer.approvals(owner))
+  const live: LiveAllowance[] = []
+  for (const pair of pairs.slice(0, SCAN_LIMIT)) {
+    const units = allowanceOf(pair.token, owner, pair.spender) catch () => null
+    if (units === null || units === 0n) continue
+    const known = (try Effect.try(() => tokenByAddress(pair.token)))
+    const meta = known !== null ? known : try metaOrNull(pair.token)
+    live.push({
+      token: pair.token, spender: pair.spender, units,
+      symbol: meta === null ? (try Effect.try(() => shortAddress(pair.token))) : meta.symbol, decimals: meta === null ? 0 : meta.decimals, verified: known !== null
+    })
+  }
+  return { live, checked: Math.min(pairs.length, SCAN_LIMIT), found: pairs.length }
+}
+
+function scanNotes(checked: number, found: number): string[] {
+  return ["Checked "+checked+" of "+found+" discovered token and spender pairs. Amounts are read from Base.",
+    "To check an older allowance, enter the token and spender. Permit2 and NFT operator approvals are outside this scan."]
+}
+
+function allowanceRow(item: LiveAllowance, pick: boolean): Row {
+  const label = item.symbol + (item.verified ? " · verified" : " · unverified") + " → " + shortAddress(item.spender)
+  const value = allowanceText(item.units, item) + " · spender " + item.spender
+  const tone = item.units >= UNLIMITED ? "warn" : ""
+  return pick ? picked(label, value, { token: item.token, spender: item.spender }, tone) : row(label, value, tone, explorerLink(item.spender))
+}
+
+effect function allowancesReport(ctx: Context) {
+  const owner = try subject(ctx, "address")
+  const token = (ctx.values["token"] ?? "").trim()
+  const spender = (ctx.values["spender"] ?? "").trim()
+  if (token !== "" || spender !== "") {
+    if (token === "" || spender === "") throw fail("Enter both a token and a spender, or leave both empty to scan recent approvals.")
+    const at = try tokenInput(token)
+    const who = try parseAddress(spender)
+    const listed = (try Effect.try(() => tokenByAddress(at)))
+    const meta = listed !== null ? listed : try tokenMeta(at)
+    const units = try allowanceOf(at, owner.address, who)
+    return done("Allowance", [
+      linked("Owner", owner.address),
+      linked("Token", at, meta.symbol + " (" + at + ")"),
+      linked("Spender", who),
+      row("Allowance now", units === 0n ? "None" : allowanceText(units, meta), units >= UNLIMITED ? "warn" : "")
+    ], ["Read from the token contract on Base at the latest block."])
+  }
+  const scan = try scanAllowances(ctx, owner.address)
+  const rows = [linked("Owner", owner.address),...(scan.live.length === 0 ? [row("Allowances","None discovered in this range")] : scan.live.map(item=>allowanceRow(item,false)))]
+  const notes = scanNotes(scan.checked,scan.found)
+  indexRange(ctx,"allowances",owner.address,rows,notes)
+  return done("Active allowances",rows,notes)
+
+}
+
+effect function revokeReport(ctx: Context) {
+  const owner = try connected(ctx)
+  const token = (ctx.values["token"] ?? "").trim()
+  const spender = (ctx.values["spender"] ?? "").trim()
+  if (token === "" && spender === "") {
+    const scan = try scanAllowances(ctx, owner)
+    const rows = scan.live.length === 0 ? [row("Allowances","None discovered in this range")] : scan.live.map(item=>allowanceRow(item,true))
+    const notes = scanNotes(scan.checked,scan.found)
+    indexRange(ctx,"allowances",owner,rows,notes)
+    return done("Choose an allowance to revoke",rows,notes)
+  }
+  if (token === "" || spender === "") throw fail("Enter both the token and the spender, or leave both empty to list your allowances.")
+  const at = try tokenInput(token)
+  const who = try parseAddress(spender)
+  if (who === owner) throw fail("The spender is your own address. There is nothing to revoke.")
+  const listed = (try Effect.try(() => tokenByAddress(at)))
+  const meta = listed !== null ? listed : try tokenMeta(at)
+  const units = try allowanceOf(at, owner, who)
+  if (units === 0n) {
+    return done("Nothing to revoke", [
+      linked("Token", at, meta.symbol + " (" + at + ")"), linked("Spender", who), row("Allowance now", "None", "ok")
+    ], ["Read from the token contract on Base. This spender cannot move your " + meta.symbol + "."])
+  }
+  const call = (try Effect.try(() => revokeCall(at, who)))
+  const plan = try planCall(owner, call)
+  return reviewed("Review this revocation", "Revoke " + meta.symbol + " allowance", [
+    linked("Account", owner),
+    linked("Token", at, meta.symbol + " (" + at + ")"),
+    linked("Spender", who),
+    row("Allowance now", allowanceText(units, meta), units >= UNLIMITED ? "warn" : ""),
+    row("Allowance after", "0 " + meta.symbol, "ok"),
+    row("Transaction", "approve(spender, 0) on the token contract. It moves no funds.")
+  ], plan, call, ["After this confirms, the spender can no longer move your " + meta.symbol + ". Approve again whenever you use that app."])
+}
+
+/** Run utility `id`. Every report starts by proving the endpoint serves Base. */
+export effect function runUtility(id: string, ctx: Context) {
+  try requireBase()
+  if (id === "explorer") return try explorerReport(ctx)
+  if (id === "send") return try sendReport(ctx)
+  if (id === "receive") return try receiveReport(ctx)
+  if (id === "request") return try requestReport(ctx)
+  if (id === "portfolio") return try portfolioReport(ctx)
+  if (id === "history") return try historyReport(ctx)
+  if (id === "swap") return try swapReport(ctx)
+  if (id === "bridge") return try bridgeReport(ctx)
+  if (id === "buy") return try buyReport(ctx)
+  if (id === "lend") return try lendReport(ctx)
+  if (id === "borrow") return try borrowReport(ctx)
+  if (id === "liquidity") return try liquidityReport(ctx)
+  if (id === "wrap") return try wrapReport(ctx)
+  if (id === "unwrap") return try unwrapReport(ctx)
+  if (id === "collectibles") return try collectiblesReport(ctx)
+  if (id === "tokens") return try tokensReport(ctx)
+  if (id === "allowances") return try allowancesReport(ctx)
+  if (id === "revoke") return try revokeReport(ctx)
+  if (id === "gas") return try gasReport(ctx)
+  if (id === "basenames") return try basenamesReport(ctx)
+  throw fail("Unknown utility \"" + id.slice(0, 32) + "\".")
+}

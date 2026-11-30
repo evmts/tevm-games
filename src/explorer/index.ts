@@ -1,7 +1,7 @@
 import { href } from "./model.vibe"
 import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
-import { HttpTransport } from "@tevm/effect"
+import { publicBaseTransport } from "../wallet/base-rpc.vibe"
 import { BrowserHost } from "@effect/ui/html"
 import { ExplorerView, Msg, waiting, type Screen } from "./View.vibe"
 import { readExplorer } from "./reader.vibe"
@@ -14,11 +14,11 @@ export interface ExplorerOptions {
 
 /** Mount a read-only Base explorer. Its links work without a wallet or an arcade lobby. */
 export function mountExplorer(host: HTMLElement, initialQuery?: string, options:ExplorerOptions = {}): () => void {
-  const endpoint = import.meta.env.VITE_BASE_RPC_URL || "https://mainnet.base.org"
-  const source = "Source · Base JSON-RPC · " + new URL(endpoint, location.href).host
+  const endpoint = import.meta.env.VITE_BASE_RPC || import.meta.env.VITE_BASE_RPC_URL || "https://mainnet.base.org"
+  const source = endpoint === "https://mainnet.base.org" ? "Base JSON-RPC · Base / PublicNode" : "Base JSON-RPC · " + new URL(endpoint, location.href).host
   // Base permits Content-Type in its CORS preflight. Keep Effect tracing on the browser side.
   const browser = Layer.merge(FetchHttpClient.layer,Layer.succeed(HttpClient.TracerPropagationEnabled,false))
-  const runtime = ManagedRuntime.make(HttpTransport(endpoint).pipe(Layer.provideMerge(browser)))
+  const runtime = ManagedRuntime.make(publicBaseTransport(endpoint).pipe(Layer.provideMerge(browser)))
   const scope = Scope.makeUnsafe()
   const slot = document.createElement("div")
   host.append(slot)

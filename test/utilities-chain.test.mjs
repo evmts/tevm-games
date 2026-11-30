@@ -7,7 +7,7 @@ import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
 import * as chain from "../src/utilities/chain.vibe"
 import { classify, sendEthCall, sendUsdcCall, revokeCall, wrapCall, unwrapCall } from "../src/utilities/calls.ts"
 import { USDC, WETH } from "../src/utilities/registry.ts"
-import { ZERO_ADDRESS, parseUnits } from "../src/utilities/units.ts"
+import { ZERO_ADDRESS, parseUnits, trimUnits } from "../src/utilities/units.ts"
 
 const recipient = "0x0000000000000000000000000000000000000001"
 const encode = async (name, types, args) => {
@@ -25,6 +25,12 @@ test("reviewed calls match Voltaire ABI encoding and only allow validated destin
   assert.equal(revokeCall(WETH.address, recipient).data, await encode("approve", ["address", "uint256"], [recipient, 0n]))
   for (const [call, kind] of [[transfer, "send-usdc"], [wrapCall(max), "wrap"], [unwrapCall(5n), "unwrap"], [revokeCall(WETH.address, recipient), "revoke"], [sendEthCall(recipient, max), "send-eth"]]) assert.equal(classify(call), kind)
   for (const call of [sendEthCall(ZERO_ADDRESS, 1n), sendUsdcCall(ZERO_ADDRESS, 1n), revokeCall(WETH.address, ZERO_ADDRESS), revokeCall(ZERO_ADDRESS, recipient), { ...transfer, data: transfer.data.slice(0, -1) + "x" }, { ...transfer, to: WETH.address }, { ...transfer, value: "0x1" }, { ...unwrapCall(2n), data: unwrapCall(2n).data.slice(0,-1) + "g" }, wrapCall(-1n), unwrapCall(0n), wrapCall(max + 1n)]) assert.equal(classify(call), null)
+  assert.throws(() => sendUsdcCall("0x123", 1n), /20-byte address/)
+  assert.throws(() => revokeCall(WETH.address, "xx" + "1".repeat(40)), /20-byte address/)
+  assert.throws(() => unwrapCall(max + 1n), /uint256/)
+  assert.equal(trimUnits(101n, 2, 0), "1…")
+  assert.equal(trimUnits(1n, 2, 0), "<1")
+  assert.equal(trimUnits(-1n, 2, 0), ">-1")
   assert.equal(parseUnits(max.toString(), 0), max)
   assert.equal(parseUnits((max + 1n).toString(), 0), null)
   assert.equal(parseUnits("1.000001", 6), 1000001n)

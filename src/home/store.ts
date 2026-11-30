@@ -138,9 +138,9 @@ export const parseHash = (hash: string, onboarded: boolean): Parsed => {
   const path = hash.replace(/^#\/?/, "").replace(/\/+$/, "")
   if (path === "welcome") return { route: "welcome", arg: "" }
   if (path === "games" || path.startsWith("games/")) return { route: "away", arg: "" }
-  if (path === "explorer") return { route: "explorer", arg: "" }
+  if (path === "explorer" || path.startsWith("explorer?")) return { route: "explorer", arg: path.slice("explorer".length) }
   if (path.startsWith("explorer/")) return { route: "explorer", arg: decode(path.slice("explorer/".length)) }
-  if (path.startsWith("apps/") && path.length > "apps/".length) return { route: "app", arg: decode(path.slice("apps/".length)) }
+  if (path.startsWith("apps/") && path.length > "apps/".length) return { route: "app", arg: decode(path.slice("apps/".length).split("?")[0]) }
   return { route: onboarded ? "home" : "welcome", arg: "" }
 }
 
@@ -400,7 +400,7 @@ export class HomeStore {
       if (answer.ok && (answer.headers.get("content-type") ?? "").includes("json")) {
         const body = await answer.json() as { available?: unknown; url?: unknown; version?: unknown; bytes?: unknown; notarized?: unknown }
         // Only a web address may replace the default link.
-        const offered = typeof body.url === "string" && /^https?:$/.test(new URL(body.url, location.href).protocol) ? body.url : ""
+        const offered = body.url === DEFAULT_DOWNLOAD ? DEFAULT_DOWNLOAD : ""
         const url = offered !== "" ? offered : this.release.url
         const version = typeof body.version === "string" && body.version !== "" ? `Version ${body.version}` : ""
         const detail = ["Apple silicon · macOS 26.2+", version, megabytes(body.bytes), body.notarized === true ? "Apple notarized" : "Developer ID signed · Apple notarization pending"].filter((part) => part !== "").join(" · ")
@@ -550,7 +550,7 @@ export class HomeStore {
       this.outlet = { phase: "idle", title: "", category: "", error: "" }
       return
     }
-    const key = route === "explorer" ? "explorer" : `app:${arg}`
+    const key = route === "explorer" ? "explorer" : location.hash
     // The explorer owns `#/explorer/…` while it is open: a search inside it must not remount it.
     if (key === this.outletKey) return
     this.clearOutlet()

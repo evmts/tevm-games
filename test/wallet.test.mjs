@@ -3,6 +3,8 @@ import { once } from "node:events"
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import test from "node:test"
+import { createHash } from "node:crypto"
+import { paymentMatrix, qrForPayment } from "../src/wallet/payment-qr.ts"
 import { Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { HttpTransport, getBlockByNumber } from "@tevm/effect"
@@ -66,4 +68,19 @@ test("a Base wallet previews locally and rechecks the reviewed identity before b
   assert.equal(replay.calls,1)
   assert.equal((await onFork(getBlockByNumber("latest"))).hash,receipt.blockHash)
   node.kill();await once(node,"exit")
+})
+
+// Both vectors were decoded independently by the macOS Vision barcode reader.
+test("Base payment QR codes round-trip the ETH address and exact USDC amount",()=>{
+  const payee="0x1234567890123456789012345678901234567890"
+  const vectors=[
+    ["ethereum:"+payee+"@8453","9d750321154bd6cd40b51c5fd1ddaea79ff93aff3bb741213d7d30c05767a6ba"],
+    ["ethereum:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913@8453/transfer?address="+payee+"&uint256=1000000","44e082e2abd6d271fc5dc6f721fee4daaeab19612dab8f986cc2db4d6cf56b44"]
+  ]
+  for(const [uri,expected] of vectors) {
+    const cells=paymentMatrix(uri).map(row=>row.map(Number).join("")).join("\n")
+    assert.equal(createHash("sha256").update(cells).digest("hex"),expected)
+    assert.ok(qrForPayment(uri).startsWith("data:image/svg+xml,"))
+  }
+  assert.equal(qrForPayment("https://unrelated.example"),"")
 })

@@ -1,6 +1,8 @@
-# Tevm Games
+# Base Arcade
 
-Play Lines and Takeaway at [games.tevm.sh](https://games.tevm.sh/). The arcade supports local practice and offline reload. The rules are Zig compiled to WebAssembly. Zig and raylib draw each board from the current state. VibeLang is the default for application logic, including Effect UI, channel replay, lobby access, and Smithers workflows.
+Base Arcade brings 20 Base utilities and two games together on the web and Mac. Look up a transaction, request USDC by QR, check a lending position, or play Lines and Takeaway. [Open the arcade](https://games.tevm.sh/) · [Catalog and verification](docs/arcade.md) · [Mac wallet](native/README.md)
+
+Games use Zig rules compiled to WebAssembly and a Zig/raylib board. The web client caches practice games for offline play. VibeLang powers the Effect UI shell, channel replay, lobby access and Smithers workflows.
 
 ## Run locally
 

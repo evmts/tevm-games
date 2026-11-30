@@ -1,0 +1,156 @@
+/*
+ * Base utilities. Every selector is scoped under .utility and every value is a shell
+ * design token from styles.css: no raw colors, sizes or radii.
+ */
+.utility {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: var(--measure);
+  min-width: 0;
+}
+
+.utility h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-tight);
+}
+
+.utility-wallet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.utility-account {
+  font-family: var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.utility-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.utility-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+.utility-hint {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.utility-field input {
+  min-height: var(--hit);
+  width: 100%;
+  padding: 0 var(--space-3);
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+}
+.utility-field input::placeholder {
+  color: var(--muted);
+}
+
+.utility-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.utility-choice {
+  min-height: var(--hit);
+  padding: 0 var(--space-3);
+  border: var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: border-color var(--ease), color var(--ease);
+}
+.utility-choice:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.utility-choice[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+  font-weight: var(--weight-strong);
+}
+
+.utility-report {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.utility-rows {
+  display: flex;
+  flex-direction: column;
+  border-top: var(--border);
+}
+.utility-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  width: 100%;
+  padding: var(--space-2) 0;
+  border: 0;
+  border-bottom: var(--border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  text-decoration: none;
+}
+.utility-row-press {
+  cursor: pointer;
+  transition: background var(--ease);
+}
+.utility-row-press:hover {
+  background: var(--sunken);
+}
+.utility-row-label {
+  color: var(--muted);
+}
+.utility-row-value {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.utility-tone-mono {
+  font-family: var(--mono);
+}
+.utility-tone-ok {
+  color: var(--confirmed);
+}
+.utility-tone-warn {
+  color: var(--danger);
+}
+
+.utility-review {
+  border-color: var(--ink);
+}
+.utility-handoff {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  text-decoration: none;
+}
+.utility-note {
+  font-size: var(--text-sm);
+}
+
+.utility-payment-qr { display:block; width:min(13rem,100%); height:auto; grid-column:1/-1; border-radius:var(--radius-sm); }

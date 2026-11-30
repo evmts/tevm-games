@@ -32,7 +32,6 @@ try {
     installStore(store)
     root.replaceChildren()
     watchStages(root)
-    Effect.runFork(Layer.launch(BrowserHost.mount(Arcade, {}, root)))
     const practice = location.hash.match(/^#\/games\/(lines|takeaway)$/)?.[1]
     const opening = store.start()
     if (practice === "lines" || practice === "takeaway") {
@@ -42,6 +41,7 @@ try {
         void store.turn({...SYNC,kind:"start-practice",game:practice},-1)
       }
     }
+    Effect.runFork(Layer.launch(BrowserHost.mount(Arcade, {}, root)))
     void opening
   } else {
     const { mountHome } = await import("./home/index.ts")

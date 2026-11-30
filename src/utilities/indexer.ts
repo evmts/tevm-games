@@ -47,11 +47,13 @@ export interface IndexedSearchHit {
 }
 
 export interface Indexer {
+  /** Exact discovery range, including the cursor for the preceding page. */
+  scope?(kind:"portfolio"|"history"|"collectibles"|"allowances"): {message:string; before:bigint|null; asOf:bigint}|null
   tokens(owner: string): Promise<ReadonlyArray<IndexedToken>>
   transactions(owner: string): Promise<ReadonlyArray<IndexedTransaction>>
   transfers(owner: string): Promise<ReadonlyArray<IndexedTransfer>>
   nfts(owner: string): Promise<ReadonlyArray<IndexedNft>>
-  /** Distinct ERC-20 (token, spender) pairs `owner` has ever approved, newest first. */
+  /** Distinct ERC-20 (token, spender) pairs discovered for `owner`, newest first. */
   approvals(owner: string): Promise<ReadonlyArray<IndexedApproval>>
   searchTokens(query: string): Promise<ReadonlyArray<IndexedSearchHit>>
 }

@@ -1,0 +1,138 @@
+import {
+  getBalance, getBlockByNumber, getBlockReceipts, getChainId, readContract, type Abi, type Address
+} from "@tevm/effect"
+import type { PublicWindow } from "./public-archive.ts"
+import { accountEvents, type IndexEvent } from "./index-events.ts"
+
+export type IndexKind = "portfolio" | "history" | "collectibles" | "allowances"
+export type IndexOptions = {
+  before?:bigint; asOf?:bigint; blocks?:number; tokens?:readonly string[]; discover?:(kind:IndexKind,owner:string,top:number,signal:AbortSignal)=>Promise<PublicWindow>
+}
+export type TokenHolding = {contract:Address; symbol:string; decimals:number|null; balance:bigint}
+export type TransferToken = {contract:Address; symbol:string; decimals:number|null}
+export type Collectible = {contract:Address; tokenId:bigint; owner:string; symbol:string; standard:"ERC-721"|"ERC-1155"; balance:bigint}
+export type Allowance = {contract:Address; spender:string; allowance:bigint; symbol:string; decimals:number|null}
+export error PublicIndexError {message:string}
+const fail = (message:string) => new PublicIndexError({message})
+const CAP = 32
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+const method = (name:string, inputs:readonly string[], type:string) => ({
+  type:"function" as const,stateMutability:"view" as const,name, inputs:inputs.map((type,i)=>({name:"arg"+i,type})),outputs:[{name:"",type}]
+})
+const multiTokenABI:Abi = [method("balanceOf",["address","uint256"],"uint256")]
+const ABI:Abi = [method("balanceOf",["address"],"uint256"),method("ownerOf",["uint256"],"address"),
+  method("allowance",["address","address"],"uint256"),method("decimals",[],"uint8"),method("symbol",[],"string")]
+effect function integer(n:string | number) {
+  return try Effect.try({try:()=>BigInt(n),catch:()=>fail("Base returned an unreadable number.")})
+}
+
+effect function tokenRead<A>(contract:Address,name:string,args:readonly unknown[],height:bigint, abi:Abi=ABI) {
+  return readContract<A>({address:contract,abi,functionName:name,args,blockTag:height}) catch effect (cause) => {
+    if (cause._tag==="CodecError" || (cause._tag==="TransportError" && cause.code !== undefined && /revert/i.test(cause.message))) return null
+    throw cause
+  }
+}
+
+effect function metadata(contract:Address,height:bigint) {
+  const [symbol,decimal] = try Effect.all([tokenRead<string>(contract,"symbol",[],height),tokenRead<bigint|number>(contract,"decimals",[],height)],{concurrency:2})
+  const decimals = decimal === null ? null : Number(decimal)
+  return {symbol:typeof symbol === "string" ? symbol.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,"").slice(0,64) : "",
+    decimals:decimals !== null && Number.isInteger(decimals) && decimals >=0 && decimals <=255 ? decimals : null}
+}
+
+// Base's public eth_getLogs can be rate-limited independently from block receipt reads.
+// Use canonical receipts directly. Both boundary blocks, the scan cap and any omitted candidates
+// are returned with the data, so a caller can render exactly what was checked.
+export effect function readPublicIndex(kind:IndexKind,ownerInput:string,opts:IndexOptions={}) {
+  if (!ADDRESS.test(ownerInput)) throw fail("Enter a valid Base address.")
+  const owner = ownerInput.toLowerCase() as Address
+  const span = opts.blocks ?? 4
+  if (!Number.isSafeInteger(span) || span<1 || span>8) throw fail("Read between one and eight Base blocks per page.")
+  if ((try getChainId()) !== 8453n) throw fail("The RPC must serve Base mainnet (8453).")
+  const safe = try getBlockByNumber("safe")
+  if (!safe) throw fail("Base has no available safe head.")
+  const height = try integer(safe.number)
+  const asOf = opts.asOf ?? height
+  const top = opts.before ?? asOf
+  if (asOf>height || asOf<0n || top<0n || top>asOf) throw fail("The scan must end at or before the selected safe block.")
+  const n = try integer(span)
+  let bottom = top>=n ? top-n+1n : 0n
+  let source = "Base block receipts"
+  const selected = new Map<bigint,string>()
+  // An unavailable or incomplete external window falls back to a short, fully scanned
+  // window at exactly the requested cursor. An index never supplies an account balance.
+  const discover=opts.discover
+  const archive=discover && opts.blocks===undefined ?
+    (Effect.tryPromise(signal=>discover(kind,owner,Number(top),signal)) catch () => null) : null
+  if (archive) {
+    const incoming = top===height ? safe : try getBlockByNumber(top)
+    if (incoming && incoming.hash.toLowerCase()===archive.headHash) {
+      const candidates=[...archive.candidates].reverse().slice(0,8)
+      source = "SQD Base archive and canonical Base receipts"
+      bottom=try integer(archive.candidates.length>8 ? candidates[candidates.length-1]!.number : archive.from)
+      for (const candidate of candidates) selected.set(try integer(candidate.number),candidate.hash)
+    }
+  }
+  const heights:bigint[]=[]
+  if (source==="Base block receipts") {
+    for (let h=top;h>=bottom;h--) heights.push(h)
+  } else heights.push(...selected.keys())
+  const batches = try Effect.forEach(heights,effect (h) => {
+    const [block,rs] = try Effect.all([kind==="history" ? getBlockByNumber(h,true) : getBlockByNumber(h),getBlockReceipts(h)],{concurrency:2})
+    if (!block||!rs||block.transactions.length!==rs.length) throw fail("Base did not return a complete block and its receipts.")
+    if (selected.has(h) && block.hash.toLowerCase()!==selected.get(h)) throw fail("The public archive no longer matches Base. Refresh the range.")
+    return try Effect.try({try:()=>accountEvents(block,rs,owner),catch:()=>fail("Base changed the block while reading receipts. Refresh the range.")})
+  },{concurrency:2})
+  const events = batches.flat()
+  const info = {source,fromBlock:bottom,toBlock:top,asOfBlock:asOf,nextBefore:bottom>0n ? bottom-1n : null}
+  const transactions = kind==="history" ? events.filter(e=>e.kind!=="erc20-approval") : []
+  const transferTokens:TransferToken[] = []
+  const portfolio:TokenHolding[] = [], collectibles:Collectible[]=[], allowances:Allowance[]=[]
+  const seeds = new Map<string,{contract:Address;event:IndexEvent|null}>()
+  if (kind==="portfolio") {
+    for (const t of opts.tokens ?? []) {
+      if (!ADDRESS.test(t)) throw fail("The watchlist contains an invalid token address.")
+      const contract = t.toLowerCase() as Address
+      seeds.set(contract,{contract,event:null})
+    }
+  }
+  for (const event of events) {
+    const contract=event.contract
+    if (!contract) continue
+    const key = (kind==="portfolio" || kind==="history") && event.kind==="erc20-transfer" ? contract :
+      kind==="collectibles" && event.tokenId !== undefined ? contract+"/"+event.kind+"#"+event.tokenId :
+      kind==="allowances" && event.kind==="erc20-approval" ? contract+"/"+event.to : ""
+    if (key && !seeds.has(key)) seeds.set(key,{contract,event})
+  }
+  const capped = Math.max(0,seeds.size-CAP)
+  let unreadable = 0
+  for (const {contract,event} of [...seeds.values()].slice(0,CAP)) {
+    if (kind==="history") {
+      transferTokens.push({contract,...(try metadata(contract,asOf))})
+    } else if (kind==="portfolio") {
+      const balance = try tokenRead<bigint>(contract,"balanceOf",[owner],asOf)
+      if (balance===null) { unreadable++; continue }
+      if (balance>0n) portfolio.push({contract,balance,...(try metadata(contract,asOf))})
+    } else if (kind==="collectibles" && event && event.tokenId!==undefined) {
+      const id=event.tokenId
+      let balance:bigint|null
+      if (event.kind==="erc721-transfer") {
+        const current=try tokenRead<string>(contract,"ownerOf",[id],asOf)
+        balance=current===null ? null : current.toLowerCase()===owner ? 1n : 0n
+      } else {
+        balance=try tokenRead<bigint>(contract,"balanceOf",[owner,id],asOf,multiTokenABI)
+      }
+      if (balance===null) { unreadable++; continue }
+      if (balance>0n) {
+        const symbol = (try metadata(contract,asOf)).symbol
+        collectibles.push({contract,tokenId:id,owner,balance,symbol,standard:event.kind==="erc721-transfer" ? "ERC-721" : "ERC-1155"})
+      }
+    } else if (kind==="allowances" && event?.to) {
+      const allowance=try tokenRead<bigint>(contract,"allowance",[owner,event.to],asOf)
+      if (allowance===null) { unreadable++; continue }
+      if (allowance>0n) allowances.push({contract,spender:event.to,allowance,...(try metadata(contract,asOf))})
+    }
+  }
+  const ethBalance = kind==="portfolio" ? try getBalance(owner,asOf) : null
+  return {...info,owner,transactions,transferTokens,portfolio,collectibles,allowances,ethBalance,capped,unreadable}
+}

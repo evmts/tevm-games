@@ -219,8 +219,7 @@ export const HomeNoDeps = Html.component({
               h.section.class("hm-choice").attr("aria-labelledby", "hm-choice-mac").children(
                 h.h2.attr("id", "hm-choice-mac").children("Mac wallet"),
                 h.p.class("muted").children("Create or restore a wallet on your Mac."),
-                download,
-                h.p.class("hm-note").attr("id", "hm-release-note").attr("role", "status").children(note, ...recheck)
+                download
               ),
               h.section.class("hm-choice").attr("aria-labelledby", "hm-choice-web").children(
                 h.h2.attr("id", "hm-choice-web").children("Web arcade"),
@@ -228,7 +227,7 @@ export const HomeNoDeps = Html.component({
                 press("Continue on web", "hm-cta hm-cta-web", request("continue-web"))
               )
             ),
-
+            h.p.class("hm-note").attr("id", "hm-release-note").attr("role", "status").children(note, ...recheck)
           ),
           art("lg")
         )
@@ -437,7 +436,7 @@ export const HomeNoDeps = Html.component({
       return [
         h.div.class("hm-apphead").children(
           h.a.class("hm-back").attr("href", "#/").children("Wallet and apps"),
-          h.div.class("hm-apphead-title").children(
+          h.div.class(outlet.phase === "ready" ? "hm-visually-hidden" : "hm-apphead-title").children(
             h.h1.class("hm-title").attr("data-heading", view.route).attr("tabindex", "-1").children(name),
             ...(outlet.category === "" ? [] : [h.span.class("chip").children(outlet.category)])
           ),
