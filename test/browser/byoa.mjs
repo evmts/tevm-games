@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import {spawn} from "node:child_process"
+import {createHash} from "node:crypto"
 import {mkdtemp,rm,writeFile,readdir,readFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
@@ -41,7 +42,11 @@ try{
  assert.ok(reference,"pairing reference")
  const connector=join(scratch,"base-arcade-agent.mjs")
  const file=await fetch(base+"/downloads/base-arcade-agent.mjs")
- assert.ok(file.ok);await writeFile(connector,await file.text())
+ assert.ok(file.ok)
+ const bytes=Buffer.from(await file.arrayBuffer())
+ const pin=setup.match(/([a-f0-9]{64}) {2}base-arcade-agent\.mjs/)?.[1]
+ assert.equal(createHash("sha256").update(bytes).digest("hex"),pin,"download must match the digest shown by the arcade")
+ await writeFile(connector,bytes)
  const args=[connector,"pair",reference,"--agent",agent,"--store",join(scratch,"agent"),"--origin",base,"--name","Arcade test player"]
  if(agent==="acp")args.push("--bin",process.execPath,"--",new URL("./utility-agent.fixture.mjs",import.meta.url).pathname)
  else if(process.env.ARCADE_TEST_AGENT_BIN)args.push("--bin",process.env.ARCADE_TEST_AGENT_BIN)

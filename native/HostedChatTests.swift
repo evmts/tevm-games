@@ -22,8 +22,8 @@ import WebKit
     @MainActor func js(_ script:String,_ arguments:[String:Any]=[:]) async throws->Any? {
         try await web.callAsyncJavaScript(script,arguments:arguments,in:nil,contentWorld:.page)
     }
-    @MainActor func wait(_ label:String,_ predicate:String) async throws {
-        let limit=Date().addingTimeInterval(24)
+    @MainActor func wait(_ label:String,_ predicate:String,seconds:TimeInterval=24) async throws {
+        let limit=Date().addingTimeInterval(seconds)
         while Date()<limit {
             if (try? await js("return Boolean("+predicate+")")) as? Bool==true{return}
             try await Task.sleep(for:.milliseconds(150))
@@ -54,6 +54,52 @@ import WebKit
     try await click("[data-ac=pair]")
     try await wait("attachment reference","document.querySelector('.ac-attach')?.textContent.includes('ar1_')")
     guard let reference=try await js("return document.querySelector('.ac-attach').textContent.match(/ar1_[A-Za-z0-9_-]+/)[0]") as? String else{throw WalletError("Missing attachment reference.")}
+    if let host=ProcessInfo.processInfo.environment["ARCADE_TEST_AGENT"],["claude","codex"].contains(host) {
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:directory)}
+        let connector=directory.appendingPathComponent("base-arcade-agent.mjs")
+        let (bytes,download)=try await driver.data(from:origin.appendingPathComponent("downloads/base-arcade-agent.mjs"))
+        let sha=SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()
+        guard (download as? HTTPURLResponse)?.statusCode==200,
+              try await js("return document.querySelector('.ac-attach').textContent.includes(digest+'  base-arcade-agent.mjs')",["digest":sha]) as? Bool==true else{
+            throw WalletError("Downloaded agent connector differs from the WebKit pin.")
+        }
+        try bytes.write(to:connector)
+        let log=directory.appendingPathComponent("connector.log")
+        try Data().write(to:log)
+        let output=try FileHandle(forWritingTo:log)
+        defer{try? output.close()}
+        let proc=Process()
+        proc.executableURL=URL(fileURLWithPath:"/usr/bin/env")
+        proc.arguments=["node",connector.path,"pair",reference,"--agent",host,"--store",directory.appendingPathComponent("grant").path,"--origin",origin.absoluteString]
+        proc.standardError=output;proc.standardOutput=FileHandle.nullDevice;proc.standardInput=FileHandle.nullDevice
+        try proc.run()
+        defer{if proc.isRunning{proc.terminate()}}
+        try await wait("terminal code form","document.querySelector('[data-ac-form=approve]')")
+        let regex=try NSRegularExpression(pattern:"pairing code in Base Arcade: ([0-9]{6})")
+        var terminalCode:String?
+        for _ in 0..<50 {
+            let contents=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
+            if let m=regex.firstMatch(in:contents,range:NSRange(contents.startIndex...,in:contents)),let r=Range(m.range(at:1),in:contents){terminalCode=String(contents[r]);break}
+            try await Task.sleep(for:.milliseconds(150))
+        }
+        guard let terminalCode else{throw WalletError("The agent did not display its one-time code.")}
+        _=try await js("const f=document.querySelector('[data-ac-form=approve]');f.elements.code.value=code;f.requestSubmit()",["code":terminalCode])
+        try await wait("paired agent","document.querySelector('.ac-agent')")
+        try await click("[data-ac=find]")
+        let question="Use arcade_run and explorer.lookup to find Base block 45000000. Reply with its full block hash and the explorer action."
+        _=try await js("const q=document.querySelector('#arcade-command-search');q.value=question;q.dispatchEvent(new Event('input',{bubbles:true}));q.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))",["question":question])
+        let known="0xf7a96e76fc755d3df0c67d278c46fb2683011517cad50576380f515eaa3a4dd6"
+        try await wait("live agent block and action","document.querySelector('.ac-turns')?.textContent.includes('"+known+"') && document.querySelector('[data-suggestion]')",seconds:180)
+        try await click("[data-suggestion]")
+        try await wait("suggested block in explorer","Array.from(document.querySelectorAll('[data-field]')).some(el=>el.value==='45000000')")
+        try await click("[data-ac=chat]")
+        try await click("[data-ac=revoke]")
+        try await wait("revoked native agent","document.querySelector('[data-ac=pair]')")
+        print("PASS native WebKit, downloaded and digest-checked "+host+" connector, public Base block, suggested command and revocation.")
+        return
+    }
     let verifier=token(try randomBytes(32)), challenge=token(Data(SHA256.hash(data:Data(verifier.utf8))))
     let start=try await post(origin.appendingPathComponent("api/attach/start"),["attachRef":reference,"agentName":"Native QA agent","codeChallenge":challenge])
     guard let request=start["requestId"] as? String,let code=start["pairingCode"] as? String else{throw WalletError("Incomplete attach challenge.")}
