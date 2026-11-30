@@ -1,0 +1,5 @@
+# SP1 Groth16 verifier fixture
+
+These unmodified Solidity sources come from Succinct Labs' `sp1-contracts` v5.0.0 at revision `512b5e029abc27f6e46a3c7eba220dac83ecc306`. They retain their original license identifiers and attribution. This verifier accepts the `0xa4594c59` proof selector. [Pinned upstream source](https://github.com/succinctlabs/sp1-contracts/tree/512b5e029abc27f6e46a3c7eba220dac83ecc306/contracts/src/v5.0.0)
+
+After `tevm-games-prover --prove`, run `node test/proof/verify.mjs <prover-output-directory> <expected.bin>` from the repository root. Generate `expected.bin` using the local signed replay in `test/proof/generate.mjs`. Set `FORGE` or `SOLC` to use a specific Foundry or Solidity binary. The `proof` Foundry profile deploys both the official verifier and the arcade adapter in its local EVM and checks the proof, a changed final state and a changed program key. The same command opens and settles the generated Takeaway fixture, including the hub's on-chain withdrawal. Keep the sibling `witness.bin` from the same generation run. The default profile runs offline independently of proof generation.

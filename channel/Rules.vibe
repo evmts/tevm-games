@@ -1,0 +1,111 @@
+import type { Hex } from "@tevm/effect"
+import { loadRuntime, type RuntimeSource } from "../runtime/host.mjs"
+
+/** A game is one WebAssembly module. `runtime` is its bytes; their Keccak-256 is the rules hash. */
+export interface Rules {
+  readonly runtime: Hex
+}
+
+export type GameMethod = "initial" | "step" | "result"
+
+/**
+ * `reason` is "revert" when `step` refuses a transition. Otherwise it is "module" (the game
+ * module is invalid), "unavailable" (the interpreter itself failed), or, for `initial` and
+ * `result` only, "input", "rejected", "trap" or "output" as defined in runtime/README.md.
+ */
+export error InvalidGameCall { method: string; reason: string }
+
+/** The interpreter (runtime/wasmi.wasm) could not be loaded. */
+export error RuntimeUnavailable { reason: string }
+
+/**
+ * Runs one game call in a fresh instance of the pinned interpreter: no network, no clock,
+ * fixed memory and fuel. `op` is 0 initial, 1 step, 2 result. The same arguments give the
+ * same output or the same `reason` on every host and in the SP1 guest.
+ */
+export service GameRuntime {
+  static readonly key = "tevm-games/GameRuntime"
+  run(module: Uint8Array, op: number, state: Uint8Array, seat: number, move: Uint8Array): Uint8Array!InvalidGameCall
+}
+
+const METHODS: readonly GameMethod[] = ["initial", "step", "result"]
+const EMPTY = new Uint8Array(0)
+
+/** The interpreter from runtime/wasmi.wasm: a compiled module, its bytes, or a URL `fetch` can read. */
+export function runtimeLayer(source: RuntimeSource): Layer.Layer<GameRuntime, RuntimeUnavailable> {
+  return Layer.effect(
+    GameRuntime,
+    effect {
+      const execute = try Effect.tryPromise({
+        try: () => loadRuntime(source),
+        catch: (cause) => new RuntimeUnavailable({ reason: cause instanceof Error ? cause.message : String(cause) })
+      })
+      return GameRuntime.of({
+        run: (module, op, state, seat, move) => {
+          const method = METHODS[op] ?? "unknown"
+          return Effect.flatMap(
+            Effect.try({
+              try: () => execute(module, op, state, seat, move),
+              catch: () => new InvalidGameCall({ method, reason: "unavailable" })
+            }),
+            (outcome) => outcome.ok
+              ? Effect.succeed(outcome.output)
+              : Effect.fail(new InvalidGameCall({ method, reason: outcome.reason }))
+          )
+        }
+      })
+    }
+  )
+}
+
+function bytesOf(hex: string): Uint8Array | null {
+  if (!/^0x(?:[0-9a-fA-F]{2})*$/.test(hex)) return null
+  const bytes = new Uint8Array((hex.length - 2) / 2)
+  for (let index = 0; index < bytes.length; index++) {
+    bytes[index] = Number.parseInt(hex.slice(2 + index * 2, 4 + index * 2), 16)
+  }
+  return bytes
+}
+
+function hexOf(bytes: Uint8Array): Hex {
+  let hex = "0x"
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0")
+  return hex as Hex
+}
+
+effect function call(game: Rules, op: number, state: string, seat: number, move: string) {
+  const method = METHODS[op] ?? "unknown"
+  const runtime = try GameRuntime
+  const module = bytesOf(game.runtime)
+  if (module === null) throw new InvalidGameCall({ method, reason: "module" })
+  const stateBytes = bytesOf(state)
+  const moveBytes = bytesOf(move)
+  if (stateBytes === null || moveBytes === null) throw new InvalidGameCall({ method, reason: "input" })
+  return try runtime.run(module, op, stateBytes, seat, moveBytes)
+}
+
+// Every host agrees on why a step fails, so every failure caused by the state or the move
+// is the same refusal. A broken module or a broken interpreter is not a refusal.
+function refusal(failure: InvalidGameCall): InvalidGameCall {
+  return failure.reason === "module" || failure.reason === "unavailable"
+    ? failure
+    : new InvalidGameCall({ method: "step", reason: "revert" })
+}
+
+/** The initial state, or the state after `move`. Lower-case hex. */
+export effect function stateAfter(game: Rules, move?: { state: Hex; seat: number; data: Hex }) {
+  const output = move === undefined
+    ? try call(game, 0, "0x", 0, "0x")
+    : try Effect.mapError(call(game, 1, move.state, move.seat, move.data), refusal)
+  return hexOf(output)
+}
+
+/** 0 running, 1 seat 0 won, 2 seat 1 won, 3 draw. */
+export effect function resultOf(game: Rules, state: Hex) {
+  const output = try call(game, 2, state, 0, "0x")
+  const result = output[0]
+  if (output.length !== 1 || result === undefined || result > 3) {
+    throw new InvalidGameCall({ method: "result", reason: "output" })
+  }
+  return result
+}

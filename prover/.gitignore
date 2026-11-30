@@ -1,0 +1,5 @@
+target/
+zig-cache/
+.zig-cache/
+*.bin
+proof.sp1

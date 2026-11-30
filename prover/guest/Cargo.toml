@@ -1,0 +1,29 @@
+[package]
+name = "tevm-games-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+# Detached root: the guest is built for riscv32im by sp1-build with its own lockfile.
+[workspace]
+
+[lib]
+name = "tevm_games_proof"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tevm-games-guest"
+path = "src/main.rs"
+
+[dependencies]
+sp1-zkvm = "=5.2.2"
+tevm-game-runtime = { path = "../../runtime" }
+
+[profile.release]
+opt-level = 3
+# Full LTO runs a later optimization pipeline that reintroduces RISC-V FENCE
+# and libatomic calls after SP1's single-hart lower-atomic pass.
+lto = false
+codegen-units = 1
+panic = "abort"

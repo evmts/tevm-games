@@ -1,0 +1,37 @@
+import { Command, Component, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Button } from "@effect/ui-kit"
+import { currentPractice } from "../authoredPractice.ts"
+
+schema GameView { name: string; state: string; result: number; turns: number; config: string }
+schema Model { game: GameView; data: string; busy: boolean; error: string }
+const Msg = UiSchema.TaggedEnum({
+  Edit: { data: Schema.String }, Move: { seat: Schema.Number }, Accepted: { game: GameView }, Refused: {}
+})
+class Play extends Command.Service<Play>()("arcade/AuthoredMove", {
+  args: { seat: Schema.Number, data: Schema.String }, success: Msg, mode: "queue"
+}) {
+  static readonly layer = this.toLayer(effect ({ seat, data }) => {
+    return try Effect.tryPromise({ try: () => currentPractice().play(seat, data), catch: () => "refused" })
+      .pipe(Effect.map(game => Msg.Accepted({ game })), Effect.catch(() => Effect.succeed(Msg.Refused())))
+  })
+}
+export const Authored = Html.component({ name: "AuthoredGame", model: Model, message: Msg }).make({
+  init: () => ({ game: currentPractice().view(), data: "0x", busy: false, error: "" }),
+  update: {
+    Edit: ($, { data }) => $.evolve({ data }),
+    Move: ($, { seat }) => $.evolve({ busy: true, error: "" }).run(Play.make({seat, data: $.model.data})),
+    Accepted: ($, { game }) => $.evolve({ game: () => game, busy: false }),
+    Refused: ($) => $.evolve({ error: "Move refused.", busy: false })
+  },
+  view: (h, m) => h.main.class("page narrow").children(
+    h.a.attr("href", "/").children("Explore games"), h.h1.children(m.game.name),
+    h.p.class("muted").children("Local practice · " + m.game.turns + " moves"),
+    h.section.class("card").children(h.h2.children("Game state"), h.code.children(m.game.state)),
+    ...(m.game.result === 0 ? [h.label.children("Move bytes (hex)",h.input.value(m.data).on("input", ({ value }) => Msg.Edit({ data: value }))),
+      h.div.class("row").children(...[0,1].map(seat => Button(h, { onPress: Msg.Move({ seat }), props: { disabled: m.busy } })
+        .class("btn").children("Play as seat " + seat)))] : [h.p.children(m.game.result === 3 ? "Draw" : "Seat " + (m.game.result - 1) + " won")]),
+    ...(m.error ? [h.p.attr("role", "alert").children(m.error)] : []),
+    ...(m.game.config ? [h.details.children(h.summary.children("Connect an agent to this game"), h.pre.class("code").children(m.game.config))] : [])
+  )
+}).pipe(Component.provide(Play.layer))

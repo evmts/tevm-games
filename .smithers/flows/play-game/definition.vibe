@@ -1,0 +1,10 @@
+import { Action, Flow } from "@smthrs/flow"
+import { Node } from "@smthrs/plan"
+
+const payload = { game: Schema.String, table: Schema.String, turn: Schema.Number, seat: Schema.Number, move: Schema.String }
+export const RecordMove = Action.make("arcade/RecordMove", { payload, success: Schema.String })
+export default Flow.make("play-game", {
+  description: "Replay a local practice table through the game module and record a legal move.",
+  payload, success: Schema.String,
+  body: Node.capture({ action: RecordMove.name, implementationVersion: "1" }, input => RecordMove.call(input))
+})

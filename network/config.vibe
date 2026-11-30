@@ -1,0 +1,131 @@
+import type { Address } from "@tevm/effect"
+import type { GameKind } from "./refs.vibe"
+
+/** Base mainnet. port.ts refuses every other chain, so this is not configurable. */
+export const BASE = 8453
+export const BASE_ID = 8453n
+
+/** `GameLobby.Mode`. These are the only two proof options. */
+export const Proof = { TrustMeBro: 0, Zk: 1 } as const
+export type ProofMode = 0 | 1
+
+/** Every failure this package reports. `message` is safe to show to a player. */
+export error NetworkError { code: string; message: string }
+
+export interface NetworkConfig {
+  /** Base JSON-RPC endpoint used for reads. */
+  readonly rpc: string
+  /** Deployed GameLobby, lower-case. */
+  readonly lobby: Address
+  /** Block that deployed the lobby. Log discovery starts here. */
+  readonly firstBlock: bigint
+  /** Deployed rules contract of each game, lower-case. */
+  readonly rules: Readonly<Record<GameKind, Address>>
+}
+
+const KINDS: ReadonlyArray<GameKind> = ["lines", "takeaway"]
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+const ZERO = "0x0000000000000000000000000000000000000000"
+
+const invalid = (field: string, reason: string) =>
+  new NetworkError({ code: "config", message: `Invalid network config: ${field} ${reason}.` })
+
+effect function record(field: string, value: unknown, keys: ReadonlyArray<string>) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalid(field, "must be an object")
+  const fields = value as Record<string, unknown>
+  for (const key of Object.keys(fields)) {
+    if (!keys.includes(key)) throw invalid(`${field}.${key}`, "is not a known setting")
+  }
+  for (const key of keys) {
+    if (fields[key] === undefined) throw invalid(`${field}.${key}`, "is missing")
+  }
+  return fields
+}
+
+effect function address(field: string, value: unknown) {
+  if (typeof value !== "string" || !ADDRESS.test(value)) throw invalid(field, "must be a 20-byte 0x address")
+  const lower = value.toLowerCase() as Address
+  if (lower === ZERO) throw invalid(field, "must not be the zero address")
+  return lower
+}
+
+/**
+ * Validate runtime configuration. Unknown keys, missing keys, malformed values and
+ * ambiguous rules addresses all fail with a `NetworkError` that names the field.
+ *
+ *   { rpc: "https://...", lobby: "0x...", firstBlock: 12345678,
+ *     rules: { lines: "0x...", takeaway: "0x..." } }
+ */
+export effect function parseConfig(input: unknown) {
+  const root = try record("config", input, ["rpc", "lobby", "firstBlock", "rules"])
+  const rpc = root["rpc"]
+  if (typeof rpc !== "string" || !/^https?:\/\/\S+$/.test(rpc)) throw invalid("config.rpc", "must be an http(s) URL")
+  const first = root["firstBlock"]
+  const digits = typeof first === "number" && Number.isSafeInteger(first) && first >= 0 ? String(first)
+    : typeof first === "string" && /^\d{1,18}$/.test(first) ? first
+    : typeof first === "bigint" && first >= 0n ? first.toString()
+    : null
+  if (digits === null) throw invalid("config.firstBlock", "must be a non-negative block number")
+  const firstBlock = try Effect.try({
+    try: () => BigInt(digits),
+    catch: () => invalid("config.firstBlock", "must be a non-negative block number")
+  })
+  const rules = try record("config.rules", root["rules"], KINDS)
+  const lines = try address("config.rules.lines", rules["lines"])
+  const takeaway = try address("config.rules.takeaway", rules["takeaway"])
+  if (lines === takeaway) throw invalid("config.rules", "must use a different contract for each game")
+  const config: NetworkConfig = {
+    rpc,
+    lobby: try address("config.lobby", root["lobby"]),
+    firstBlock,
+    rules: { lines, takeaway }
+  }
+  return config
+}
+
+/** The configured game that `rules` implements, or `null` for a contract this deployment does not know. */
+export function kindOf(config: NetworkConfig, rules: string): GameKind | null {
+  for (const kind of KINDS) {
+    if (config.rules[kind] === rules.toLowerCase()) return kind
+  }
+  return null
+}
+
+/** `<chain id>:<lobby address>:<game id>`. The same string is the lobby ID before the channel opens. */
+export function matchIdOf(config: NetworkConfig, id: bigint): string {
+  return `${BASE}:${config.lobby}:${id.toString()}`
+}
+
+/** The lobby game ID of `matchId`. Fails unless the ID names Base and this exact deployment. */
+export effect function gameIdOf(config: NetworkConfig, matchId: string) {
+  const parts = /^(\d+):(0x[0-9a-f]{40}):([1-9]\d{0,17})$/.exec(matchId)
+  if (parts === null || parts[1] !== String(BASE) || parts[2] !== config.lobby) {
+    throw new NetworkError({
+      code: "match",
+      message: `Match "${matchId}" does not belong to lobby ${config.lobby} on chain ${BASE}.`
+    })
+  }
+  const digits = parts[3] ?? "0"
+  return try Effect.try({
+    try: () => BigInt(digits),
+    catch: () => new NetworkError({ code: "match", message: `Match "${matchId}" has no game number.` })
+  })
+}
+
+/** Reduce any failure to a `NetworkError` with a readable message. */
+export function describe(cause: unknown): NetworkError {
+  const fields = typeof cause === "object" && cause !== null ? cause as Record<string, unknown> : {}
+  const tag = typeof fields["_tag"] === "string" ? fields["_tag"] : "Error"
+  const text = typeof fields["message"] === "string" && fields["message"] !== "" ? fields["message"]
+    : typeof fields["reason"] === "string" ? fields["reason"]
+    : typeof cause === "string" ? cause
+    : tag
+  if (tag === "NetworkError" && typeof fields["code"] === "string") {
+    return new NetworkError({ code: fields["code"], message: text })
+  }
+  if (fields["code"] === 4001) return new NetworkError({ code: "declined", message: "The request was declined in the wallet." })
+  if (tag === "InvalidChannelEvent" || tag === "InvalidGameCall") return new NetworkError({ code: "move", message: `Move rejected: ${text}.` })
+  if (tag === "WrongChain") return new NetworkError({ code: "wrong-chain", message: `The RPC endpoint is not Base (${BASE}).` })
+  if (tag === "UnconfirmedLobbyHistory") return new NetworkError({ code: "unconfirmed", message: "Base has not confirmed the lobby history yet." })
+  return new NetworkError({ code: tag, message: text })
+}

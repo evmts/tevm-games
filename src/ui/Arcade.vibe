@@ -1,0 +1,414 @@
+import { Command, Component, Head, UiSchema } from "@effect/ui"
+import { Button } from "@effect/ui-kit"
+import { Html } from "@effect/ui/html"
+import { arcade } from "../runtime.ts"
+import type { Intent } from "../state/types.ts"
+import { SYNC } from "../state/types.ts"
+import { ArcadeModel, ArcadeViewSchema, IntentSchema } from "./schemas.vibe"
+
+// The component holds no state of its own. Its model is the store's view.
+// Every press becomes an Intent, StoreTurn hands it to the store, and the
+// store's next view comes back as Synced.
+
+export const ArcadeMessage = UiSchema.TaggedEnum({
+  Requested: { intent: IntentSchema },
+  Synced: { view: ArcadeViewSchema },
+  Superseded: {}
+})
+export type ArcadeMessage = typeof ArcadeMessage.Type
+
+export const request = (patch: Partial<Intent>) =>
+  ArcadeMessage.Requested({ intent: { ...SYNC, ...patch } })
+
+export class StoreTurn extends Command.Service<StoreTurn>()(
+  "arcade/StoreTurn",
+  {
+    args: { afterRev: Schema.Number, intent: IntentSchema },
+    success: ArcadeMessage,
+    mode: "switch"
+  }
+) {
+  static readonly layer = this.toLayer(
+    effect ({ afterRev, intent }) => {
+      const view = try Effect.promise((signal) => arcade().turn(intent, afterRev, signal))
+      return view === null ? ArcadeMessage.Superseded() : ArcadeMessage.Synced({ view })
+    }
+  )
+}
+
+const ROUTE_TITLES = { explore: "Explore", create: "Create", play: "Play" }
+
+export const ArcadeNoDeps = Html.component({
+  name: "Arcade",
+  model: ArcadeModel,
+  message: ArcadeMessage
+}).make({
+  init: ($) => {
+    const view = arcade().snapshot()
+    return $.set({ busy: false, view }).run(StoreTurn.make({ afterRev: view.rev, intent: SYNC }))
+  },
+  update: {
+    Requested: ($, { intent }) =>
+      $.evolve({ busy: true }).run(StoreTurn.make({ afterRev: $.model.view.rev, intent })),
+    Synced: ($, { view }) =>
+      $.evolve({ busy: false, view: () => view }).run(
+        StoreTurn.make({ afterRev: view.rev, intent: SYNC })
+      ),
+    Superseded: ($) => $.evolve({ busy: (busy) => busy })
+  },
+  head: ({ model }) => [Head.title(`${ROUTE_TITLES[model.view.route]} · Arcade`)],
+  view: (h, model) => {
+    const view = model.view
+
+    const press = (label: string, tone: string, patch: Partial<Intent>) =>
+      Button(h, { onPress: request(patch) }).class(`btn ${tone}`).children(label)
+
+    const tab = (route: "explore" | "create" | "play", label: string) =>
+      Button(h, { onPress: request({ kind: "navigate", route }) })
+        .class("tab")
+        .attr("aria-current", view.route === route ? "page" : "false")
+        .children(label)
+
+    const bar = h.header.class("bar").children(
+      h.p.class("wordmark").children("Arcade"),
+      h.nav.class("tabs").attr("aria-label", "Sections").children(
+        tab("explore", "Explore"),
+        tab("create", "Create"),
+        tab("play", "Play")
+      ),
+      Button(h, { onPress: request({ kind: "cycle-theme" }) })
+        .class("btn btn-quiet theme")
+        .attr("aria-label", `Theme: ${view.theme}. Change theme.`)
+        .children(view.theme === "system" ? "Auto" : view.theme === "light" ? "Light" : "Dark")
+    )
+
+    const notice = view.notice === null
+      ? []
+      : [
+        h.div.class("notice").attr("role", "status").children(
+          h.p.children(view.notice),
+          press("Dismiss", "btn-quiet", { kind: "dismiss-notice" })
+        )
+      ]
+
+    // ---- Fee confirmation ------------------------------------------------
+
+    const confirmBody = () => {
+      const confirm = view.confirm
+      if (confirm === null) return []
+      const title = confirm.kind === "join-lobby"
+        ? `Join a ${confirm.gameName} table`
+        : `Open a ${confirm.gameName} table`
+      const charge = confirm.fee === null
+        ? "No charge."
+        : `Fee: ${confirm.fee}, charged on Base.`
+      const body = confirm.phase === "quoting"
+        ? [h.p.class("muted").children("Getting the fee from the runtime.")]
+        : confirm.phase === "ready"
+        ? [
+          h.p.class("fee").children(charge),
+          h.div.class("row").children(
+            press(confirm.fee === null ? "Confirm" : `Confirm and pay ${confirm.fee}`, "btn-primary", {
+              kind: "confirm-charge"
+            }),
+            press("Cancel", "btn-quiet", { kind: "cancel-charge" })
+          )
+        ]
+        : confirm.phase === "pending"
+        ? [
+          h.p.class("fee").children(charge),
+          h.p.children(
+            h.span.class("chip chip-pending").children("Pending"),
+            confirm.txHash === null
+              ? " Waiting for confirmation on Base."
+              : ` Transaction ${confirm.txHash} is waiting for confirmation on Base.`
+          )
+        ]
+        : [
+          h.p.class("error").attr("role", "alert").children(confirm.error ?? "The request failed."),
+          ...(confirm.txHash ? [h.p.class("muted").children("Payment submitted. Check your tables on Base.")] : []),
+          h.div.class("row").children(
+            ...(confirm.txHash ? [press("Check my tables","btn-primary",{kind:"recover-seats"})] : [
+              press("Try again", "btn-primary", { kind: "retry-charge" })
+            ]),
+            press("Cancel", "btn-quiet", { kind: "cancel-charge" })
+          )
+        ]
+      return [
+        h.section.class("card confirm").attr("aria-label", "Confirm fee").attr("aria-live", "polite").children(
+          h.h2.children(title),
+          ...body
+        )
+      ]
+    }
+
+    // ---- Explore ----------------------------------------------------------
+
+    const preview = (game: (typeof view.catalog)[number]) =>
+      game.phase !== "ready"
+        ? h.div.class("preview preview-empty").children(
+          h.p.class("muted").children(
+            game.phase === "failed" ? "Engine unavailable." : "Loading from the engine."
+          )
+        )
+        : game.game === "lines"
+        ? h.div
+          .class("preview preview-lines")
+          .attr("role", "img")
+          .attr("aria-label", "Lines opening position: nine empty cells")
+          .children(...game.cells.map((cell) => h.span.class(`pcell mark-${cell}`).children()))
+        : h.div
+          .class("preview preview-takeaway")
+          .attr("role", "img")
+          .attr("aria-label", `Takeaway opening position: a pile of ${game.total}`)
+          .children(...Array.from({ length: game.total }, () => h.span.class("ptoken").children()))
+
+    const explore = () => {
+      const lobbies = view.lobbies
+      const list = lobbies.phase === "failed"
+        ? [h.p.class("error").attr("role", "alert").children(lobbies.error ?? "Tables could not be loaded.")]
+        : lobbies.items.length === 0
+        ? [
+          h.p.class("muted").children(
+            lobbies.phase === "ready" ? "No open tables right now." : "Loading open tables."
+          )
+        ]
+        : [
+          h.ul.class("lobbies").children(
+            ...lobbies.items.map((lobby) =>
+              h.li.class("lobby").children(
+                h.div.class("lobby-main").children(
+                  h.p.class("lobby-game").children(lobby.gameName),
+                  h.p.class("muted").children(`Hosted by ${lobby.host}`)
+                ),
+                h.p.class("lobby-fee").children(
+                  lobby.fee === null ? "No charge" : `${lobby.fee} on Base`
+                ),
+                Button(h, { onPress: request({ kind: "request-join", lobbyId: lobby.lobbyId }) })
+                  .class("btn")
+                  .attr("aria-label", `Join ${lobby.gameName} table hosted by ${lobby.host}`)
+                  .children("Join")
+              )
+            )
+          )
+        ]
+      return [
+        h.section.class("block").attr("aria-label", "Games").children(
+          h.h1.children("Explore games"),
+          h.div.class("games").children(
+            ...view.catalog.map((game) =>
+              h.section.class("card game").children(
+                preview(game),
+                h.h2.children(game.name),
+                h.p.class("muted").children(game.rule),
+                h.div.class("row").children(
+                  press("Practice", "btn-primary", { kind: "start-practice", game: game.game }),
+                  press("Open trusted table", "", { kind: "request-create", game: game.game }),
+                  press("Open ZK table", "", { kind: "request-create-zk", game: game.game })
+                )
+              )
+            )
+          )
+        ),
+        ...view.authored.map((game) => h.section.class("card").children(
+          h.h2.children(game.name), h.p.class("muted").children(game.description),
+          h.a.attr("href", "/?game=" + game.id).children("Play")
+        )),
+        h.section.class("block").attr("aria-label", "Open tables").children(
+          h.div.class("block-head").children(
+            h.h2.children("Open tables"),
+            press(lobbies.phase === "loading" ? "Refreshing" : "Refresh", "btn-quiet", {
+              kind: "refresh-lobbies"
+            })
+          ),
+          ...list
+        )
+      ]
+    }
+
+    // ---- Create -----------------------------------------------------------
+
+    const create = () => {
+      const endpoint = view.endpoint
+      const address = endpoint.url !== null
+        ? [
+          h.p.class("code endpoint").attr("aria-label", "MCP configuration").children(endpoint.url),
+          h.div.class("row").children(
+            press(endpoint.copied ? "Copied" : "Copy MCP configuration", "btn-primary", { kind: "copy-endpoint" })
+          )
+        ]
+        : endpoint.phase === "failed"
+        ? [
+          h.p.class("error").attr("role", "alert").children(endpoint.error ?? "The endpoint could not be loaded."),
+          h.div.class("row").children(press("Try again", "", { kind: "load-endpoint" }))
+        ]
+        : endpoint.phase === "ready"
+        ? [h.p.class("muted").children("The runtime has not provided an MCP configuration.")]
+        : [h.p.class("muted").children("Loading the endpoint.")]
+      return [
+        h.section.class("block narrow").children(
+          h.h1.children("Create a game"),
+          h.section.class("card step").children(
+            h.h2.children("Connect your agent"),
+            h.p.class("muted").children("Add the MCP server to your agent, then describe the game you want to build."),
+            ...address
+          )
+        )
+      ]
+    }
+
+    // ---- Play -------------------------------------------------------------
+
+    const linesControls = (table: NonNullable<typeof view.table>) =>
+      h.div.class("cells").attr("role", "group").attr("aria-label", "Board").children(
+        ...table.cells.map((cell, index) => {
+          const place = `Row ${Math.floor(index / 3) + 1}, column ${(index % 3) + 1}`
+          return table.options.includes(index)
+            ? Button(h, { onPress: request({ kind: "play-move", move: index }) })
+              .class("cell cell-open")
+              .attr("data-move", String(index))
+              .attr("aria-label", `${place}, empty. Place here.`)
+              .children()
+            : h.div
+              .class(`cell mark-${cell}`)
+              .attr("role", "img")
+              .attr("aria-label", cell === 0 ? `${place}, empty` : `${place}, seat ${cell - 1}`)
+              .children()
+        })
+      )
+
+    const takeawayControls = (table: NonNullable<typeof view.table>) =>
+      h.div.class("takes").attr("role", "group").attr("aria-label", "Take from the pile").children(
+        h.p.class("count").children(`${table.remaining} of ${table.total} left`),
+        h.div.class("row").children(
+          ...table.options.map((take) =>
+            Button(h, { onPress: request({ kind: "play-move", move: take }) })
+              .class("btn")
+              .attr("data-move", String(take))
+              .children(`Take ${take}`)
+          )
+        )
+      )
+
+    const play = () => {
+      const table = view.table
+      if (table === null) {
+        return [
+          h.section.class("block narrow").children(
+            h.h1.children("No table open."),
+            h.p.class("muted").children(
+              "Practice runs on this device with the same engine as live play. You move for both seats. It is free."
+            ),
+            h.div.class("row").children(
+              ...view.catalog.map((game) =>
+                press(`Practice ${game.name}`, "btn-primary", { kind: "start-practice", game: game.game })
+              ),
+              press("Find a table", "", { kind: "navigate", route: "explore" })
+            )
+          )
+        ]
+      }
+      const ready = table.phase !== "loading" && table.phase !== "failed"
+      const board = !ready
+        ? []
+        : [
+          h.div
+            .class("stage")
+            .attr("data-stage", table.game)
+            .attr("data-cells", table.cells.join(","))
+            .attr("data-remaining", String(table.remaining))
+            .attr("data-total", String(table.total))
+            .attr("data-options", table.options.join(","))
+            .attr("aria-hidden", "true")
+            .children(),
+          table.game === "lines" ? linesControls(table) : takeawayControls(table)
+        ]
+      const error = table.error === null
+        ? []
+        : [h.p.class("error").attr("role", "alert").children(table.error)]
+      const log = table.moves.length === 0
+        ? [h.p.class("muted").children("No moves yet.")]
+        : [
+          h.ol.class("log").children(
+            ...table.moves.map((move) =>
+              h.li.class("log-row").children(
+                h.span.class(`seat seat-${move.seat}`).children(`Seat ${move.seat}`),
+                h.span.class("log-move").children(move.label),
+                h.span.class(`chip chip-${move.status}`).children(
+                  move.status === "pending" ? "Pending" : move.status === "confirmed" ? "Confirmed" : "Local"
+                )
+              )
+            )
+          )
+        ]
+      return [
+        h.section.class("table").attr("data-table", table.mode).children(
+          h.div.class("table-main").children(
+            h.div.class("table-head").children(
+              h.h1.children(table.gameName),
+              h.span.class("chip").children(
+                table.mode === "practice" ? "Practice, both seats" : `Live, seat ${table.seat}`
+              )
+            ),
+            h.p.class("status").attr("role", "status").attr("aria-live", "polite").children(table.status),
+            ...error,
+            ...board
+          ),
+          h.div.class("table-side").children(
+            h.h2.children("Moves"),
+            ...log,
+            ...(table.agentConfig ? [h.details.children(
+              h.summary.children("Connect an agent to this game"),
+              ...(table.matchId ? [h.code.children(table.matchId)] : []),
+              h.pre.class("code").children(table.agentConfig)
+            )] : []),
+            h.div.class("row").children(
+              ...(table.mode === "practice"
+                ? [press("Restart", "", { kind: "restart-practice" })]
+                : []),
+              press("Leave table", "btn-quiet", { kind: "leave-table" })
+            )
+          )
+        )
+      ]
+    }
+
+    const walletTables = () => {
+      const wallet = view.walletTables
+      const loading = wallet.phase === "loading"
+      return h.section.class("block narrow").children(
+        h.h2.children("My tables"),
+        ...(loading ? [h.p.attr("role","status").children("Checking wallet…")] :
+          [press(wallet.phase === "idle" ? "Find my tables" : "Refresh my tables","",{kind:"recover-seats"})]),
+        ...wallet.pending.map(hash => h.p.class("code").children(`Pending on Base · ${hash}`)),
+        ...(wallet.phase === "ready" && !wallet.seats.length && !wallet.authored.length ? [h.p.class("muted").children("No open tables for this wallet.")] : []),
+        ...wallet.seats.map(seat => h.div.class("lobby").children(
+          h.span.children(`${seat.game === "lines" ? "Lines" : "Takeaway"} #${seat.matchId.split(":").at(-1)} · Seat ${seat.seat}`),
+          ...(loading ? [] : [
+            ...(seat.matchId === view.table?.matchId ? [] : [press("Resume","",{kind:"resume-seat",lobbyId:seat.matchId})]),
+            ...(seat.refundable ? [press("Refund seat","",{kind:"refund-seat",lobbyId:seat.matchId})] : [])
+          ])
+        )),
+        ...wallet.authored.map(seat => h.div.class("lobby").children(
+          h.span.children(`${view.authored.find(game=>game.id===seat.gameId)?.name ?? "Published game"} #${seat.matchId.split(":").at(-1)} · Seat ${seat.seat}`),
+          h.a.class("btn").attr("href",`/?game=${seat.gameId}&match=${seat.matchId}`).children("Resume"),
+          ...(seat.refundable && !loading ? [press("Refund seat","",{kind:"refund-seat",lobbyId:seat.matchId})] : [])
+        )),
+        ...(wallet.credit && !loading ? [press(`Withdraw ${wallet.credit}`,"",{kind:"withdraw-credit"})] : [])
+      )
+    }
+    const page = view.route === "explore" ? explore() : view.route === "create" ? create() : play()
+
+    return h.div.class("app").attr("data-route", view.route).children(
+      bar,
+      h.main.class("page").attr("aria-busy", model.busy ? "true" : "false").children(
+        ...notice,
+        ...confirmBody(),
+        ...page,
+        ...(view.route === "play" ? [walletTables()] : [])
+      )
+    )
+  }
+})
+
+export const Arcade = ArcadeNoDeps.pipe(Component.provide(StoreTurn.layer))

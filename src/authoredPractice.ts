@@ -1,0 +1,62 @@
+import type { Hex } from "@tevm/effect"
+import { moduleId } from "./player.vibe"
+import { ruleRuntime } from "./engine.ts"
+import { stateAfter, resultOf, type Rules } from "../channel/Rules.vibe"
+import { mcpConfiguration, readAuthored } from "./localCatalog.ts"
+
+const MAX_MOVES = 1024
+// A move is at most 1024 bytes.
+const movePattern = /^0x(?:[0-9a-fA-F]{2}){0,1024}$/
+// Histories of module games have their own keys. Histories of the earlier bytecode games are never replayed.
+const HISTORY_KEY = "arcade.wasm.practice."
+const CONFIG_KEY = "arcade.wasm.agent."
+
+interface Move { seat: number; data: Hex }
+function validMove(value: unknown): value is Move {
+  if (!value || typeof value !== "object") return false
+  const move = value as Partial<Move>
+  return (move.seat === 0 || move.seat === 1) && typeof move.data === "string" && movePattern.test(move.data)
+}
+function stored(key: string) { try { return localStorage.getItem(key) } catch { return null } }
+function store(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* Play continues without storage. */ } }
+
+/** The agent configuration for this game. Offline, the last one this device saw. */
+async function agentConfiguration(id: string) {
+  const fresh = await mcpConfiguration(id).catch(() => null)
+  if (fresh) store(CONFIG_KEY + id, fresh)
+  return fresh ?? stored(CONFIG_KEY + id) ?? ""
+}
+
+export interface PracticeView { name: string; state: string; result: number; turns: number; config: string }
+export async function practiceSession(id: string) {
+  const artifact = await readAuthored(id)
+  const rules: Rules = { runtime: artifact.runtime }
+  // A game is identified by the hash of its module. A cached record cannot stand in for another game.
+  const codeHash = await ruleRuntime.runPromise(moduleId(rules.runtime))
+  if (codeHash !== id) throw new Error("Game module differs from its catalogue entry.")
+  const config = await agentConfiguration(id)
+  const key = HISTORY_KEY + id
+  const moves: Move[] = JSON.parse(stored(key) || "[]")
+  if (!Array.isArray(moves) || moves.length > MAX_MOVES || !moves.every(validMove)) throw new Error("Invalid practice history.")
+  let state = await ruleRuntime.runPromise(stateAfter(rules))
+  for (const move of moves) state = await ruleRuntime.runPromise(stateAfter(rules, { state, ...move }))
+  let result = await ruleRuntime.runPromise(resultOf(rules,state))
+  const view = (): PracticeView => ({ name: artifact.name, state, result, turns: moves.length, config })
+  return {
+    view,
+    async play(seat: number, input: string) {
+      if (result || (seat !== 0 && seat !== 1) || moves.length >= MAX_MOVES || !movePattern.test(input)) throw new Error("Enter move bytes for an active seat.")
+      const move = { seat, data: input.toLowerCase() as Hex }
+      const next = await ruleRuntime.runPromise(stateAfter(rules, { state, ...move }))
+      const outcome = await ruleRuntime.runPromise(resultOf(rules,next))
+      store(key, JSON.stringify([...moves,move]))
+      moves.push(move)
+      state = next
+      result = outcome
+      return view()
+    }
+  }
+}
+let session: Awaited<ReturnType<typeof practiceSession>>
+export async function loadPractice(id: string) { session = await practiceSession(id) }
+export function currentPractice() { return session }

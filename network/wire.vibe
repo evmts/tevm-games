@@ -1,0 +1,85 @@
+import type { Hex } from "@tevm/effect"
+import type { Eip712 } from "voltaire-effect/crypto"
+import { Hex as HexBytes } from "voltaire-effect/primitives"
+import { NetworkError } from "./config.vibe"
+import type { Move } from "./refs.vibe"
+
+/** One signed move as the relay carries it: the `Move` of Channel.vibe plus its signature. */
+export interface WireEvent {
+  readonly turn: number
+  readonly previous: Hex
+  readonly seat: 0 | 1
+  readonly data: Hex
+  readonly stateHash: Hex
+  readonly result: number
+  /** 65 bytes: r, s, v. */
+  readonly signature: Hex
+}
+
+export interface RelayRequest {
+  readonly method: string
+  /** Ends with `/matches/<matchId>` (GET) or `/matches/<matchId>/events` (POST). */
+  readonly path: string
+  readonly body: string | null
+}
+
+export interface RelayResponse {
+  readonly status: number
+  /** JSON. */
+  readonly body: string
+}
+
+/** Largest move payload the relay stores, in bytes. */
+export const MAX_MOVE_BYTES = 1024
+
+const KEYS = ["turn", "previous", "seat", "data", "stateHash", "result", "signature"]
+const WORD = /^0x[0-9a-f]{64}$/
+const BYTES = /^0x(?:[0-9a-f]{2})*$/
+const SIGNATURE = /^0x[0-9a-f]{130}$/
+
+const lower = (value: unknown) => typeof value === "string" ? value.toLowerCase() : ""
+
+/** Validate and normalise an untrusted event. Hex is lower-cased so hashes compare as strings. */
+export effect function parseWire(input: unknown) {
+  const bad = (reason: string) => new NetworkError({ code: "event", message: `Malformed event: ${reason}.` })
+  if (typeof input !== "object" || input === null || Array.isArray(input)) throw bad("expected an object")
+  const fields = input as Record<string, unknown>
+  for (const key of Object.keys(fields)) {
+    if (!KEYS.includes(key)) throw bad(`unknown field "${key}"`)
+  }
+  const turn = fields["turn"]
+  const seat = fields["seat"]
+  const result = fields["result"]
+  const previous = lower(fields["previous"])
+  const data = lower(fields["data"])
+  const stateHash = lower(fields["stateHash"])
+  const signature = lower(fields["signature"])
+  if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1) throw bad("turn must be a positive integer")
+  if (seat !== 0 && seat !== 1) throw bad("seat must be 0 or 1")
+  if (result !== 0 && result !== 1 && result !== 2 && result !== 3) throw bad("result must be 0, 1, 2 or 3")
+  if (!WORD.test(previous) || !WORD.test(stateHash)) throw bad("previous and stateHash must be 32-byte hex")
+  if (!BYTES.test(data) || data.length > 2 + MAX_MOVE_BYTES * 2) throw bad(`data must be at most ${MAX_MOVE_BYTES} bytes of hex`)
+  if (!SIGNATURE.test(signature)) throw bad("signature must be 65 bytes of hex")
+  const event: WireEvent = {
+    turn, seat, result,
+    previous: previous as Hex,
+    data: data as Hex,
+    stateHash: stateHash as Hex,
+    signature: signature as Hex
+  }
+  return event
+}
+
+export function moveOf(event: WireEvent): Move {
+  return {
+    turn: event.turn, previous: event.previous, seat: event.seat,
+    data: event.data, stateHash: event.stateHash, result: event.result
+  }
+}
+
+/** Split a validated 65-byte wallet signature into the form `Eip712.verifyTypedData` takes. */
+export function signatureOf(signature: Hex): Eip712.Eip712Signature {
+  const bytes = HexBytes.hexToBytesSync(signature)
+  const v = bytes[64] ?? 0
+  return { r: bytes.slice(0, 32), s: bytes.slice(32, 64), v: v < 27 ? v + 27 : v }
+}

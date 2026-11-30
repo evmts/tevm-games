@@ -1,0 +1,25 @@
+[package]
+name = "tevm-game-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic executor for Tevm Games rule modules. One wasmi build for every host."
+
+[lib]
+path = "src/lib.rs"
+# cdylib: runtime/wasmi.wasm for the browser, Node and the Worker. rlib: the SP1 guest.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Every host and the SP1 guest must interpret a game with the same wasmi. Do not loosen this pin.
+wasmi = { version = "=0.40.0", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Stand alone: never join a parent workspace.
+[workspace]

@@ -1,0 +1,269 @@
+import {
+  AbiCodec, ethCall, getAccounts, getChainId, getTransactionCount, parseQuantityHex, readContract,
+  sendTransaction, waitForTransactionReceipt,
+  type Address, type BlockSelector, type Hex, type Transport
+} from "@tevm/effect"
+import { LOBBY_ABI } from "./abi.ts"
+import { participant } from "./agent.vibe"
+import { BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, type NetworkConfig } from "./config.vibe"
+import { hexField, makeLobbyWatch, readAddress, readGame, uintField, type Builtins } from "./lobby.vibe"
+import type { RelayRequest, RelayResponse } from "./wire.vibe"
+
+type Send = (request: RelayRequest) => Promise<RelayResponse>
+
+export interface OperatorOptions {
+  /** Pause between two passes over the active games. Default 5 seconds. */
+  readonly pollInterval?: Duration.Input
+  /** Pause between two confirmation checks. Default 2 seconds. */
+  readonly confirmInterval?: Duration.Input
+  /** Receipt polls and confirmation checks before one settlement attempt gives up. Default 150. */
+  readonly confirmAttempts?: number
+}
+
+/** A paid game whose channel is open on confirmed Base state. */
+export interface ActiveMatch {
+  readonly matchId: string
+  /** Keccak-256 of the WASM module the lobby pinned. */
+  readonly game: Hex
+  /** `GameLobby.Mode`: 0 TrustMeBro, 1 Zk. */
+  readonly mode: number
+}
+
+export interface SettleInput {
+  readonly game: string
+  readonly matchId: string
+  readonly head: string
+}
+
+/** What one pass reports for a terminal match. `matchId` is "" when discovery itself failed. */
+export interface Outcome {
+  readonly matchId: string
+  readonly status: "settled" | "failed"
+  /** The transaction hash ("" when Base already held the settlement), or the failure message. */
+  readonly detail: string
+}
+
+/**
+ * Runs the durable settle-match flow for one terminal match. `round` starts at 0 and rises after
+ * each failed run of the same match in this process, so a failed run is never replayed as-is.
+ */
+export type Settle = (input: SettleInput, round: number) => Promise<string>
+
+/** Order of `GameLobby.Settlement`. Used when a codec decodes the struct positionally. */
+const SETTLEMENT_FIELDS = ["mode", "result", "eventCount", "eventStreamCommitment", "finalStateHash", "settlementDigest"] as const
+const BYTES = /^0x(?:[0-9a-f]{2})*$/
+const HASH = /^0x[0-9a-f]{64}$/
+
+const fail = (code: string, message: string) => new NetworkError({ code, message })
+
+/** Call a host callback. A callback that throws must not break the operator. */
+effect function notify(call: () => void) {
+  return Effect.try(call) catch () => undefined
+}
+
+/**
+ * The hub operator: it settles finished paid games and is the only holder of the hub account.
+ *
+ * Requires the chain services of `chainLayer` over the public `config.rpc`. All reads, the
+ * preflight call and every confirmation use that RPC. `signer` is a `Transport` over a private
+ * RPC that holds the hub account unlocked. It receives exactly three kinds of request: chain ID,
+ * account list and nonce reads, and `eth_sendTransaction` of `GameLobby.settle` from the hub to
+ * the configured lobby with zero value. The call data is always built here from the canonical
+ * stream the relay serves and this process replays. No caller can supply it.
+ *
+ * `settle` is not payable and only the hub may send it, so no retry can charge a player. The
+ * worst duplicate costs the hub gas for one reverted transaction.
+ */
+export function operator(
+  config: NetworkConfig, send: Send, signer: Layer.Layer<Transport>, options: OperatorOptions = {}, builtins?: Builtins
+) {
+  const actions = participant(config, send, builtins)
+  const watch = makeLobbyWatch(config)
+  const pollInterval = options.pollInterval ?? "5 seconds"
+  const confirmInterval = options.confirmInterval ?? "2 seconds"
+  const confirmAttempts = options.confirmAttempts ?? 150
+  // Failed runs per match, and matches this process has seen settled. Both are caches: after a
+  // restart `active` rediscovers every unsettled game and the chain decides what is left to do.
+  const rounds = new Map<string, number>()
+  const done = new Set<string>()
+
+  /** Every opened, unsettled game on confirmed Base state, whatever module it runs. */
+  effect function active() {
+    const view = try watch.refresh()
+    const found: ActiveMatch[] = []
+    for (const table of view.games.values()) {
+      if (table.status !== "active") continue
+      const record = try readGame(config, table.id, view.block)
+      if (record.status !== 2n) continue
+      found.push({ matchId: matchIdOf(config, table.id), game: record.rulesCodeHash, mode: Number(record.mode) })
+    }
+    return found
+  }
+
+  /** The terminal head of a match, or `null` while it is running. Replays the relay's stream. */
+  effect function ready(game: string, matchId: string) {
+    const { frame } = try actions.observe(game, matchId)
+    return frame.result === 0 ? null : frame.head
+  }
+
+  // Replay the canonical stream again and require the exact terminal head the flow was started for.
+  effect function terminal(game: string, matchId: string, head: string) {
+    const { frame } = try actions.observe(game, matchId)
+    if (frame.result === 0) throw fail("running", "The game is still running.")
+    if (frame.head !== head) throw fail("head", `Match ${matchId} is at head ${frame.head}, not ${head}.`)
+    const id = try gameIdOf(config, matchId)
+    const stateHash = try (try AbiCodec).keccak256(frame.state)
+    return { id, frame, stateHash }
+  }
+
+  /** Fails unless `GameLobby.getSettlement(id)` at `block` records exactly the replayed claim. */
+  effect function recorded(
+    id: bigint, block: BlockSelector, claim: { readonly head: Hex; readonly turn: number; readonly stateHash: Hex; readonly result: number }
+  ) {
+    const raw = try readContract({ address: config.lobby, abi: LOBBY_ABI, functionName: "getSettlement", args: [id], blockTag: block })
+    const fields: Record<string, unknown> = Array.isArray(raw)
+      ? Object.fromEntries(SETTLEMENT_FIELDS.map((name, index) => [name, raw[index]]))
+      : typeof raw === "object" && raw !== null ? raw as Record<string, unknown> : {}
+    const commitment = try hexField(fields, "eventStreamCommitment")
+    const count = try uintField(fields, "eventCount")
+    const finalStateHash = try hexField(fields, "finalStateHash")
+    const result = try uintField(fields, "result")
+    if (commitment !== claim.head || count !== (try uintField(claim, "turn")) || finalStateHash !== claim.stateHash || result !== (try uintField(claim, "result"))) {
+      throw fail("settlement", `Base settled game ${id} with stream ${commitment}, result ${result}. The canonical stream is ${claim.head}, result ${claim.result}.`)
+    }
+  }
+
+  /** The hub address, after checking that the signer RPC serves Base and holds that account. */
+  effect function hubAccount() {
+    const hub = (try readAddress(config, "hub")) as Address
+    provide signer {
+      const chain = try getChainId()
+      if (chain !== BASE_ID) throw fail("wrong-chain", `The operator signer serves chain ${chain}, not Base (${BASE}).`)
+      const accounts = try getAccounts()
+      if (!accounts.some((account) => account.toLowerCase() === hub)) {
+        throw fail("signer", `The operator signer does not hold the hub account ${hub}.`)
+      }
+      return hub
+    }
+  }
+
+  /** True when the match is still unsettled and selected ZK, so a settlement needs a proof. */
+  effect function needsProof(game: string, matchId: string, head: string) {
+    const { id } = try terminal(game, matchId, head)
+    const record = try readGame(config, id, "latest")
+    return record.status === 2n && record.mode === 1n
+  }
+
+  /**
+   * Send the settlement of the canonical terminal stream from the hub account and return its
+   * hash. Returns "" without sending when Base already records a settlement. Fails without
+   * sending when the game is closed, the proof does not fit the pinned mode, an earlier hub
+   * transaction is still pending, or the exact transaction would revert on the public RPC.
+   */
+  effect function broadcast(game: string, matchId: string, head: string, proof: string) {
+    if (!BYTES.test(proof)) throw fail("proof", "A proof is lower-case hex bytes.")
+    const { id } = try terminal(game, matchId, head)
+    const record = try readGame(config, id, "latest")
+    if (record.status === 3n) return ""
+    if (record.status !== 2n) throw fail("closed", `Game ${id} is no longer active. Nothing was sent.`)
+    if (record.mode === 1n ? proof === "0x" : proof !== "0x") {
+      throw fail("proof", `Game ${id} pinned proof mode ${record.mode}. The supplied proof does not fit it.`)
+    }
+    const hub = try hubAccount()
+    const built = try actions.settlement(game, matchId, proof as Hex)
+    if (built.from !== hub || built.to !== config.lobby) throw fail("settlement", "The settlement is not addressed from the hub to the lobby.")
+    const transaction = { from: hub, to: config.lobby, value: 0n, data: built.data }
+    // Preflight the exact transaction against the public Base RPC. A revert fails here, unsent.
+    try ethCall(transaction)
+    provide signer {
+      // A settlement sent by an earlier attempt may still be in the pool. Wait for it instead of racing it.
+      const queued = try getTransactionCount(hub, "pending")
+      const mined = try getTransactionCount(hub, "latest")
+      if (queued > mined) throw fail("in-flight", `The hub has ${queued - mined} pending transaction(s). Nothing was sent.`)
+      return try sendTransaction(transaction)
+    }
+  }
+
+  /**
+   * Wait until confirmed Base state records the settlement of the canonical stream, then return
+   * `txHash`. Pass "" when no transaction was sent by this flow. A settlement that landed in a
+   * different block than the receipt named, or through an earlier transaction, still confirms:
+   * the criterion is the recorded commitment at the safe head, not the receipt. A receipt whose
+   * block the safe head has passed without a settlement was reverted or reorganised out.
+   */
+  effect function confirm(game: string, matchId: string, head: string, txHash: string) {
+    const { id, frame, stateHash } = try terminal(game, matchId, head)
+    const claim = { head: frame.head, turn: frame.turn, stateHash, result: frame.result }
+    let mined: bigint | null = null
+    if (txHash !== "") {
+      if (!HASH.test(txHash)) throw fail("settlement", "A transaction hash is 32 bytes of lower-case hex.")
+      const receipt = try waitForTransactionReceipt(txHash as Hex, { pollInterval: confirmInterval, maxAttempts: confirmAttempts })
+      mined = try parseQuantityHex(receipt.blockNumber)
+    }
+    effect function check() {
+      const view = try watch.refresh()
+      const record = try readGame(config, id, view.block)
+      if (record.status === 3n) {
+        try recorded(id, view.block, claim)
+        return
+      }
+      if (record.status !== 2n) throw fail("closed", `Game ${id} closed without a settlement.`)
+      if (mined !== null && view.block >= mined) {
+        throw fail("dropped", `Transaction ${txHash} did not settle game ${id} on confirmed Base state.`)
+      }
+      throw fail("unconfirmed", `Base has not confirmed the settlement of game ${id} yet.`)
+    }
+    try Effect.retry(check(), {
+      schedule: Schedule.spaced(confirmInterval),
+      times: confirmAttempts,
+      while: (cause) => describe(cause).code === "unconfirmed"
+    })
+    return txHash
+  }
+
+  // Settle one match if its stream is terminal. `null` while it is still running.
+  effect function advance(match: ActiveMatch, settle: Settle) {
+    const head = try ready(match.game, match.matchId)
+    if (head === null) return null
+    const round = rounds.get(match.matchId) ?? 0
+    const txHash = try Effect.tryPromise({
+      try: () => settle({ game: match.game, matchId: match.matchId, head }, round),
+      catch: (cause) => {
+        rounds.set(match.matchId, round + 1)
+        return describe(cause)
+      }
+    })
+    done.add(match.matchId)
+    const outcome: Outcome = { matchId: match.matchId, status: "settled", detail: txHash }
+    return outcome
+  }
+
+  /**
+   * One pass: discover every active game on Base, replay each stream from the relay and run
+   * `settle` for each terminal one. A failure of one match is reported and does not stop the pass.
+   */
+  effect function sweep(settle: Settle, report: (outcome: Outcome) => void) {
+    const matches = try active()
+    for (const match of matches) {
+      if (done.has(match.matchId)) continue
+      const outcome = advance(match, settle) catch effect (cause) => {
+        const failure: Outcome = { matchId: match.matchId, status: "failed", detail: describe(cause).message }
+        return failure
+      }
+      if (outcome !== null) try notify(() => report(outcome))
+    }
+  }
+
+  effect function pass(settle: Settle, report: (outcome: Outcome) => void) {
+    return sweep(settle, report) catch effect (cause) => {
+      try notify(() => report({ matchId: "", status: "failed", detail: describe(cause).message }))
+    }
+  }
+
+  /** Repeat `sweep` every `pollInterval` on the Effect clock until interrupted. */
+  effect function run(settle: Settle, report: (outcome: Outcome) => void) {
+    try Effect.repeat(pass(settle, report), Schedule.spaced(pollInterval))
+  }
+
+  return { active, ready, hubAccount, needsProof, broadcast, confirm, sweep, run }
+}

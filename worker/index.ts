@@ -1,0 +1,39 @@
+import { DurableObject } from "cloudflare:workers"
+import { FetchHttpClient } from "effect/http"
+import { Effect, Layer } from "effect"
+import { workerGameLayer } from "./rules.ts"
+import { serveRelay } from "../network/relay.vibe"
+import { sqlEventStore } from "../network/store.vibe"
+import { durableObjectSql, toFetchHandler } from "../network/platform.ts"
+
+interface Environment {
+  ASSETS: Fetcher
+  MATCHES: DurableObjectNamespace
+  NETWORK: string
+}
+
+export class GameHub extends DurableObject<Environment> {
+  private handler?: Promise<(request: Request) => Promise<Response>>
+  async fetch(request: Request) {
+    this.handler ??= (async () => {
+      const store = await Effect.runPromise(sqlEventStore(durableObjectSql(this.ctx.storage.sql)))
+      // The hub checks every move in the same pinned interpreter as the browser and the local agent.
+      const platform = Layer.merge(FetchHttpClient.layer, workerGameLayer)
+      return toFetchHandler(await serveRelay({ config: JSON.parse(this.env.NETWORK), store, platform }))
+    })().catch(error => { this.handler = undefined; throw error })
+    return (await this.handler)(request)
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Environment) {
+    const path = new URL(request.url).pathname
+    if (path === "/api/network") return env.NETWORK ? new Response(env.NETWORK, {
+      headers: { "content-type": "application/json", "cache-control": "no-store" }
+    }) : new Response("Base lobbies are offline.", { status: 503 })
+    const match = /^\/api\/matches\/(8453:0x[0-9a-f]{40}:[1-9][0-9]{0,17})(?:\/events)?$/.exec(path)
+    if (match && env.NETWORK) return env.MATCHES.get(env.MATCHES.idFromName(match[1])).fetch(request)
+    if (path.startsWith("/api/")) return new Response("Unavailable", {status:404})
+    return env.ASSETS.fetch(request)
+  }
+}

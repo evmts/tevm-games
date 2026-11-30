@@ -1,0 +1,512 @@
+import {
+  AbiCodec, ethCall, formatTransactionRequest, getBlockByNumber, getCode, getTransactionReceipt, parseJson, parseQuantityHex,
+  stringifyJson, waitForTransactionReceipt, type Address, type Hex, type ReceiptObject
+} from "@tevm/effect"
+import { CustomTransport, request as wallet, type Eip1193Provider } from "voltaire-effect/transport"
+import { LOBBY_ABI } from "./abi.ts"
+import {
+  BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, parseConfig, Proof,
+  type NetworkConfig, type ProofMode
+} from "./config.vibe"
+import {
+  chainLayer, makeCatalog, makeLobbyWatch, readAddress, readCredit, readFee, readGame, uintField,
+  verifyOpening, verifyPublication, verifyRules, ZERO_ADDRESS,
+  type Builtins, type Catalog, type OpenedMatch, type Platform
+} from "./lobby.vibe"
+import {
+  accept, moveMessage, propose,
+  type Chargeable, type Fee, type Frame, type GameKind, type LobbiesPort, type LobbySummary,
+  type MatchesPort, type MatchStream, type Quote, type Seat, type SeatGrant, type SignedEvent
+} from "./refs.vibe"
+import type { AuthoredSeat, OwnedSeat, WalletTables } from "../src/port.ts"
+import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse } from "./wire.vibe"
+
+/** How the client reaches the hub. `fetchRelay(url)` in platform.ts is the HTTP one. */
+export type RelayLink = (request: RelayRequest) => Promise<RelayResponse>
+
+export interface ProofOption {
+  /** `GameLobby.Mode`. */
+  readonly proof: ProofMode
+  readonly name: "TrustMeBro" | "Zk"
+  /** Per-seat fee read from `GameLobby.quote(mode)`. `null` when free. */
+  readonly fee: Fee | null
+  /** False for Zk when the lobby was deployed without a verifier. */
+  readonly available: boolean
+}
+
+interface Pending {
+  readonly kind: "create" | "join"
+  /** The game kind (create) or lobby ID (join) the quote was issued for. */
+  readonly subject: string
+  readonly proof: ProofMode
+  readonly fee: bigint
+}
+
+interface Live {
+  readonly opened: OpenedMatch
+  frame: Frame
+  readonly events: SignedEvent[]
+}
+
+const NO_SETTINGS = "0x0000000000000000000000000000000000000000000000000000000000000000"
+const DOMAIN_TYPE = [
+  { name: "name", type: "string" }, { name: "version", type: "string" },
+  { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" }
+]
+
+const fail = (code: string, message: string) => new NetworkError({ code, message })
+
+const feeOf = (amount: bigint): Fee | null =>
+  amount === 0n ? null : { chainId: BASE, amount: amount.toString(), decimals: 18, symbol: "ETH" }
+
+/** Call a UI callback. A callback that throws must not break the network client. */
+effect function notify(call: () => void) {
+  return Effect.try(call) catch () => undefined
+}
+
+/**
+ * The network client as Effects. `connectNetwork` wraps it into the Promise-based port.
+ * Requires the chain services of `chainLayer` plus a voltaire-effect `Transport` over the
+ * player's EIP-1193 wallet.
+ *
+ * Every module this client runs or pays for is read from its WasmGame publication and checked
+ * against the hash the lobby pinned: before a create or join quote, again before the charge,
+ * and when the opening is verified.
+ */
+export function makeClient(
+  config: NetworkConfig, account: Address, relay: RelayLink, catalog: Catalog = makeCatalog(config)
+) {
+  const watch = makeLobbyWatch(config)
+  const quotes = new Map<string, Pending>()
+  const sessions = new Map<string, Live>()
+  let proof: ProofMode = Proof.TrustMeBro
+  let issued = 0
+
+  // ------------------------------------------------------------- proofs
+
+  effect function proofs() {
+    const zk = (try readAddress(config, "zkVerifier")) !== ZERO_ADDRESS
+    const options: ReadonlyArray<ProofOption> = [
+      { proof: Proof.TrustMeBro, name: "TrustMeBro", fee: feeOf(try readFee(config, Proof.TrustMeBro)), available: true },
+      { proof: Proof.Zk, name: "Zk", fee: feeOf(try readFee(config, Proof.Zk)), available: zk }
+    ]
+    return options
+  }
+
+  /** Choose the proof mode of the next created lobby. The default is TrustMeBro (0). */
+  effect function selectProof(value: number) {
+    if (value !== Proof.TrustMeBro && value !== Proof.Zk) {
+      throw fail("proof", `Unknown proof option ${value}. Use 0 (TrustMeBro) or 1 (Zk).`)
+    }
+    if (value === Proof.Zk && (try readAddress(config, "zkVerifier")) === ZERO_ADDRESS) {
+      throw fail("proof", "This lobby has no Zk verifier. Use TrustMeBro.")
+    }
+    proof = value
+  }
+
+  // ------------------------------------------------------------- quotes
+
+  function remember(pending: Pending): Quote {
+    issued += 1
+    const quoteId = `quote-${issued}`
+    quotes.set(quoteId, pending)
+    return { quoteId, fee: feeOf(pending.fee) }
+  }
+
+  effect function quote(action: Chargeable) {
+    const kind: string = action.kind
+    if (action.kind === "create-lobby") {
+      const requestedProof = action.proof ?? proof
+      if (config.rules[action.game] === undefined) throw fail("quote", `Unknown game "${action.game}".`)
+      // Verifies that the configured publications serve modules that boot.
+      try catalog.modules()
+      if (requestedProof === Proof.Zk && (try readAddress(config, "zkVerifier")) === ZERO_ADDRESS) {
+        throw fail("proof", "This lobby has no Zk verifier. Use TrustMeBro.")
+      }
+      return remember({ kind: "create", subject: action.game, proof: requestedProof, fee: try readFee(config, requestedProof) })
+    }
+    if (action.kind === "join-lobby") {
+      const game = try readGame(config, try gameIdOf(config, action.lobbyId), "latest")
+      if (game.status !== 1n) throw fail("lobby", "This table is no longer open.")
+      if (game.seats.includes(account)) throw fail("lobby", "You already hold a seat at this table.")
+      if ((try catalog.kindOfModule(game.rulesCodeHash)) === null) throw fail("game", "Use this game’s own play page.")
+      // No fee is quoted for a table whose module cannot be loaded and verified.
+      try verifyRules(config, game)
+      return remember({ kind: "join", subject: action.lobbyId, proof: Proof.TrustMeBro, fee: game.feePerSeat })
+    }
+    throw fail("quote", `Unknown action "${kind}".`)
+  }
+
+  effect function redeem(quoteId: string, kind: Pending["kind"], subject: string) {
+    const pending = quotes.get(quoteId)
+    if (pending === undefined) throw fail("quote", "This quote expired. Request a new one.")
+    if (pending.kind !== kind || pending.subject !== subject) throw fail("quote", "This quote was issued for a different action.")
+    quotes.delete(quoteId)
+    return pending
+  }
+
+  // ------------------------------------------------------------- charges
+
+  // Wait until Base's safe head covers the receipt's block and that block is still canonical.
+  effect function confirm(receipt: ReceiptObject) {
+    const mined = try parseQuantityHex(receipt.blockNumber)
+    for (let attempt = 0; attempt < 450; attempt++) {
+      const safe = try getBlockByNumber("safe")
+      if (safe !== null && (try parseQuantityHex(safe.number)) >= mined) {
+        const block = try getBlockByNumber(mined)
+        if (block?.hash === receipt.blockHash) return
+        throw fail("reorg", "Base dropped the transaction's block. Check your wallet before retrying.")
+      }
+      try sleep("2 seconds")
+    }
+    throw fail("unconfirmed", `Base has not confirmed transaction ${receipt.transactionHash} yet. Your seat appears once it does.`)
+  }
+
+  /**
+   * Pay `fee` to the lobby with `data`. The wallet opens exactly once, for
+   * `eth_sendTransaction`. A wrong wallet chain or a call that would revert fails
+   * before that prompt. Nothing is switched or retried on the player's behalf.
+   */
+  effect function charge(data: Hex, fee: bigint, onSubmitted: (txHash: Hex | null) => void) {
+    const chain = try parseQuantityHex(try wallet<string>("eth_chainId"))
+    if (chain !== BASE_ID) throw fail("wrong-chain", `Your wallet is on chain ${chain}. Switch it to Base (${BASE}) and try again.`)
+    const code = try getCode(account)
+    if (code !== "0x" && !/^0xef0100[0-9a-f]{40}$/i.test(code)) {
+      throw fail("wallet", "Use a wallet whose signing key controls the seat address.")
+    }
+    const transaction = { from: account, to: config.lobby, value: fee, data }
+    try ethCall(transaction)
+    const hash = try wallet<Hex>("eth_sendTransaction", [formatTransactionRequest(transaction)])
+    try notify(() => onSubmitted(hash))
+    const receipt = try waitForTransactionReceipt(hash, { pollInterval: "2 seconds", maxAttempts: 150 })
+    if (receipt.status !== "0x1") throw fail("reverted", `Transaction ${hash} reverted. No seat was granted.`)
+    try confirm(receipt)
+    return receipt
+  }
+
+  effect function emitted(receipt: ReceiptObject, name: string) {
+    const codec = try AbiCodec
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== config.lobby) continue
+      const event = try codec.decodeEventLog(LOBBY_ABI, log)
+      if (event.eventName === name) return event.args
+    }
+    throw fail("receipt", `Transaction ${receipt.transactionHash} emitted no ${name} event.`)
+  }
+
+  effect function create(
+    input: { readonly game: GameKind; readonly quoteId: string },
+    onSubmitted: (txHash: Hex | null) => void
+  ) {
+    const pending = try redeem(input.quoteId, "create", input.game)
+    // Read the publication again right before the charge. The lobby will pin whatever bytes
+    // it serves in the transaction, so they must be this game's module now.
+    const publication = try verifyPublication(config, config.rules[input.game])
+    if (publication.moduleHash !== (try catalog.modules())[input.game]) {
+      throw fail("rules", `The publication of "${input.game}" changed its module. No fee was charged.`)
+    }
+    const data = try (try AbiCodec).encodeFunctionData(
+      LOBBY_ABI, "create", [publication.address, NO_SETTINGS, pending.proof, 0]
+    )
+    const receipt = try charge(data, pending.fee, onSubmitted)
+    const id = try uintField(try emitted(receipt, "GameCreated"), "id")
+    const grant: SeatGrant = { matchId: matchIdOf(config, id), game: input.game, seat: 0 }
+    return grant
+  }
+
+  effect function join(
+    input: { readonly lobbyId: string; readonly quoteId: string },
+    onSubmitted: (txHash: Hex | null) => void
+  ) {
+    const pending = try redeem(input.quoteId, "join", input.lobbyId)
+    const id = try gameIdOf(config, input.lobbyId)
+    // Load the module from the publication and check it against the pinned hash and initial
+    // state before the wallet opens. A table with an unloadable module is never paid for.
+    try verifyRules(config, try readGame(config, id, "latest"))
+    const data = try (try AbiCodec).encodeFunctionData(LOBBY_ABI, "join", [id])
+    try charge(data, pending.fee, onSubmitted)
+    // The seat is granted only by an opening this client has verified itself.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const live = try sessionOf(input.lobbyId)
+      if (live !== null) {
+        const seats = live.opened.opening.seats
+        const seat: Seat | null = seats[0] === account ? 0 : seats[1] === account ? 1 : null
+        if (seat === null) throw fail("lobby", "Another player took this seat first.")
+        if (live.opened.game === null) throw fail("game", "Use this game’s own play page.")
+        const grant: SeatGrant = { matchId: input.lobbyId, game: live.opened.game, seat }
+        return grant
+      }
+      try sleep("2 seconds")
+    }
+    throw fail("unconfirmed", "The channel opening is not confirmed yet. Your seat appears once it is.")
+  }
+
+  // ------------------------------------------------------------- lobbies
+
+  effect function list() {
+    const view = try watch.refresh()
+    const now = (try Clock.currentTimeMillis) / 1000
+    const lobbies: LobbySummary[] = []
+    for (const game of view.games.values()) {
+      if (game.status !== "open" || game.host === account || Number(game.joinDeadline) <= now) continue
+      const kind = try catalog.kindOfGame(game.id, view.block)
+      if (kind === null) continue
+      lobbies.push({ lobbyId: matchIdOf(config, game.id), game: kind, host: game.host, joinFee: feeOf(game.feePerSeat) })
+    }
+    return lobbies
+  }
+
+  /** Seats this account already holds on confirmed Base state. Use it to resume after a reload. */
+  effect function recover(pending: ReadonlyArray<Hex>) {
+    const view = try watch.refresh()
+    const block = try getBlockByNumber(view.block)
+    if (block === null) throw fail("receipt", "Base could not read the confirmed block.")
+    const now = try parseQuantityHex(block.timestamp)
+    const grants: OwnedSeat[] = []
+    const authored: AuthoredSeat[] = []
+    for (const game of view.games.values()) {
+      if (game.status === "closed") continue
+      const seat: Seat | null = game.opened === null
+        ? (game.host !== account ? null : game.hostSeat === 0n ? 0 : 1)
+        : game.opened.seats[0] === account ? 0 : game.opened.seats[1] === account ? 1 : null
+      if (seat === null) continue
+      const record = try readGame(config,game.id,view.block)
+      const kind = try catalog.kindOfModule(record.rulesCodeHash)
+      const refundable = game.status === "open" || now > record.settleDeadline
+      const matchId = matchIdOf(config,game.id)
+      if (kind === null) authored.push({matchId,gameId:record.rulesCodeHash,seat,refundable})
+      else grants.push({matchId,game:kind,seat,refundable})
+    }
+    const confirmed: Hex[] = []
+    for (const hash of pending) {
+      const receipt = try getTransactionReceipt(hash)
+      if (receipt !== null && receipt.from.toLowerCase() === account && receipt.to?.toLowerCase() === config.lobby &&
+          (try parseQuantityHex(receipt.blockNumber)) <= view.block) confirmed.push(hash)
+    }
+    const result: WalletTables = {seats:grants,authored,credit:feeOf(try readCredit(config,account,view.block)),confirmed}
+    return result
+  }
+
+  effect function seats() {
+    return (try recover([])).seats.map(({matchId,game,seat}) => ({matchId,game,seat}))
+  }
+
+  effect function refund(matchId: string) {
+    const id = try gameIdOf(config,matchId)
+    const record = try readGame(config,id,"latest")
+    if (!record.seats.includes(account)) throw fail("seat","This wallet has no seat at this table.")
+    if (record.status !== 1n && record.status !== 2n) throw fail("refund","This table is closed.")
+    const method = record.status === 1n ? "refundUnfilled" : "refundExpired"
+    const data = try (try AbiCodec).encodeFunctionData(LOBBY_ABI,method,[id])
+    try charge(data,0n,() => undefined)
+  }
+
+  effect function withdraw() {
+    const data = try (try AbiCodec).encodeFunctionData(LOBBY_ABI,"withdraw",[])
+    try charge(data,0n,() => undefined)
+  }
+
+  // ------------------------------------------------------------- matches
+
+  // `null` while Base has not confirmed the ChannelOpened event of this match.
+  effect function sessionOf(matchId: string) {
+    const known = sessions.get(matchId)
+    if (known !== undefined) return known
+    const id = try gameIdOf(config, matchId)
+    const opened = try verifyOpening(config, try watch.refresh(), id, catalog)
+    if (opened === null) return null
+    const live: Live = sessions.get(matchId) ?? { opened, frame: opened.frame, events: [] }
+    sessions.set(matchId, live)
+    return live
+  }
+
+  effect function send(request: RelayRequest) {
+    return try tryPromise({
+      try: () => relay(request),
+      catch: (cause) => fail("relay", `The relay is unreachable: ${String(cause)}`)
+    })
+  }
+
+  // Fail with the relay's own `{ code, message }` when it sent one.
+  effect function refuse(response: RelayResponse) {
+    const body = parseJson(response.body) catch () => null
+    const fields = typeof body === "object" && body !== null ? body as Record<string, unknown> : {}
+    throw fail(
+      typeof fields["code"] === "string" ? fields["code"] : "relay",
+      typeof fields["message"] === "string" ? fields["message"] : `The relay answered ${response.status}.`
+    )
+  }
+
+  // Fetch the relay's stream and verify every event this client has not verified yet with
+  // the same Channel.accept the hub runs. The relay cannot forge, reorder or rewrite moves:
+  // each new event must be signed by its seat and extend the locally verified head.
+  effect function pull(matchId: string, live: Live) {
+    const response = try send({ method: "GET", path: `/matches/${matchId}`, body: null })
+    if (response.status === 404) return
+    if (response.status !== 200) try refuse(response)
+    const body = try parseJson(response.body)
+    const events = typeof body === "object" && body !== null ? (body as { readonly events?: unknown }).events : undefined
+    if (!Array.isArray(events)) throw fail("relay", "The relay returned a malformed stream.")
+    const start = live.events.length
+    if (events.length < start) throw fail("relay", "The relay dropped events it had already delivered.")
+    const { opening, rules } = live.opened
+    let frame = live.frame
+    const fresh: SignedEvent[] = []
+    for (let index = start; index < events.length; index++) {
+      const event = try parseWire(events[index])
+      frame = try accept(opening, rules, frame, moveOf(event), signatureOf(event.signature))
+      fresh.push({
+        seq: event.turn - 1, seat: event.seat, moveData: event.data,
+        signer: opening.seats[event.seat], signature: event.signature
+      })
+    }
+    // Commit only if no concurrent pull verified the same range first.
+    if (live.events.length === start) {
+      live.frame = frame
+      live.events.push(...fresh)
+    }
+  }
+
+  effect function stream(matchId: string) {
+    const live = try sessionOf(matchId)
+    if (live !== null) try pull(matchId, live)
+    const current: MatchStream = {
+      matchId, opponentSeated: live !== null, events: live === null ? [] : [...live.events],
+      ...(live === null ? {} : {opening: live.opened.opening})
+    }
+    return current
+  }
+
+  /**
+   * Sign and submit one move. The wallet opens once, for `eth_signTypedData_v4`, because
+   * Channel.accept only honours signatures of the account that holds the seat on Base.
+   */
+  effect function submit(input: {
+    readonly matchId: string; readonly seq: number; readonly seat: Seat; readonly moveData: Hex
+  }) {
+    const live = try sessionOf(input.matchId)
+    if (live === null) throw fail("match", "This match has not opened on Base yet.")
+    try pull(input.matchId, live)
+    const { opening, rules } = live.opened
+    const frame = live.frame
+    if (opening.seats[input.seat] !== account) throw fail("move", `Seat ${input.seat} belongs to another account.`)
+    if (input.seq !== frame.turn) throw fail("move", `Event ${input.seq} is stale. The stream is at event ${frame.turn}.`)
+
+    const { move } = try propose(rules, frame, input.seat, input.moveData.toLowerCase() as Hex)
+    const statement = moveMessage(opening, move)
+    const payload = try stringifyJson({ ...statement, types: { EIP712Domain: DOMAIN_TYPE, ...statement.types } })
+    const signature = try wallet<string>("eth_signTypedData_v4", [account, payload])
+    const event = try parseWire({ ...move, signature })
+    // Catches a wallet that signed with a different account before the relay sees it.
+    try accept(opening, rules, frame, moveOf(event), signatureOf(event.signature))
+
+    const response = try send({
+      method: "POST", path: `/matches/${input.matchId}/events`, body: try stringifyJson(event)
+    })
+    if (response.status !== 200) try refuse(response)
+  }
+
+  return { proofs, selectProof, quote, create, join, list, seats, recover, refund, withdraw, stream, submit }
+}
+
+// ---------------------------------------------------------------------------
+// Promise port
+// ---------------------------------------------------------------------------
+
+export interface NetworkOptions {
+  /** `{ rpc, lobby, firstBlock, rules: { lines, takeaway } }`. Validated with `parseConfig`. */
+  readonly config: unknown
+  /** The player's EIP-1193 wallet, for example `window.ethereum`. */
+  readonly wallet: Eip1193Provider
+  readonly relay: RelayLink
+  /** An HTTP client and the pinned wasmi `GameRuntime`. */
+  readonly platform: Platform
+  /**
+   * Module hashes of the Lines and Takeaway builds shipped with this app. When given, connecting
+   * fails unless `config.rules` publishes exactly those modules.
+   */
+  readonly builtins?: Builtins
+  readonly interactive?: boolean
+}
+
+export interface NetworkClient {
+  /** The connected wallet account, lower-case. */
+  readonly account: Address
+  readonly lobbies: LobbiesPort
+  readonly matches: MatchesPort
+  proofs(): Promise<ReadonlyArray<ProofOption>>
+  selectProof(proof: number): Promise<void>
+  seats(): Promise<ReadonlyArray<SeatGrant>>
+  dispose(): Promise<void>
+}
+
+/**
+ * Validate the config, check the deployment on Base, connect the wallet and return the
+ * `lobbies` and `matches` halves of `ArcadePort`. Every rejection is a `NetworkError`.
+ */
+export async function connectNetwork(options: NetworkOptions): Promise<NetworkClient> {
+  const config = await runPromise(parseConfig(options.config))
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(chainLayer(config, options.platform), CustomTransport(options.wallet))
+  )
+  const catalog = makeCatalog(config, options.builtins)
+  const account = await runtime.runPromise(mapError(effect {
+    // Checks the chain, the lobby, and that each configured publication serves a module that boots.
+    try catalog.modules()
+    const accounts = try wallet<ReadonlyArray<unknown>>(options.interactive === false ? "eth_accounts" : "eth_requestAccounts")
+    const first = accounts[0]
+    if (typeof first !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(first)) {
+      throw fail("wallet", "The wallet did not share an account.")
+    }
+    return first.toLowerCase() as Address
+  }, describe)).catch(async error => { await runtime.dispose(); throw error })
+  const client = makeClient(config, account, options.relay, catalog)
+
+  const lobbies: LobbiesPort = {
+    recover: pending => runtime.runPromise(mapError(client.recover(pending),describe)),
+    refund: id => runtime.runPromise(mapError(client.refund(id),describe)),
+    withdraw: () => runtime.runPromise(mapError(client.withdraw(),describe)),
+    list: () => runtime.runPromise(mapError(client.list(), describe)),
+    quote: (action) => runtime.runPromise(mapError(client.quote(action), describe)),
+    create: (input, onSubmitted) => runtime.runPromise(mapError(client.create(input, onSubmitted), describe)),
+    join: (input, onSubmitted) => runtime.runPromise(mapError(client.join(input, onSubmitted), describe))
+  }
+
+  const matches: MatchesPort = {
+    watch: (matchId, onStream, onError) => {
+      let open = true
+      let delivered = -2
+      effect function tick() {
+        const current = try client.stream(matchId)
+        const size = current.opponentSeated ? current.events.length : -1
+        if (open && size !== delivered) {
+          delivered = size
+          try notify(() => onStream(current))
+        }
+        return current.opponentSeated ? 1000 : 4000
+      }
+      effect function poll() {
+        while (open) {
+          const pause = tick() catch effect (cause) => {
+            if (open) try notify(() => onError(describe(cause)))
+            return 4000
+          }
+          try sleep(pause)
+        }
+      }
+      runtime.runPromise(poll()).catch(async (cause) => { onError(describe(cause)) })
+      return () => { open = false }
+    },
+    submit: (input) => runtime.runPromise(mapError(client.submit(input), describe))
+  }
+
+  return {
+    account,
+    lobbies,
+    matches,
+    proofs: () => runtime.runPromise(mapError(client.proofs(), describe)),
+    selectProof: (proof) => runtime.runPromise(mapError(client.selectProof(proof), describe)),
+    seats: () => runtime.runPromise(mapError(client.seats(), describe)),
+    dispose: () => runtime.dispose()
+  }
+}

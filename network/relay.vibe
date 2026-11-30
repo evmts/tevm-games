@@ -1,0 +1,147 @@
+import { parseJson, stringifyJson } from "@tevm/effect"
+import { describe, gameIdOf, parseConfig, type NetworkConfig } from "./config.vibe"
+import {
+  chainLayer, makeCatalog, makeLobbyWatch, rulesOf, verifyOpening, type Builtins, type Platform
+} from "./lobby.vibe"
+import { accept, type Frame } from "./refs.vibe"
+import { EventStore, type StoredEvent, type StoredStream } from "./store.vibe"
+import {
+  MAX_MOVE_BYTES, moveOf, parseWire, signatureOf,
+  type RelayRequest, type RelayResponse, type WireEvent
+} from "./wire.vibe"
+
+/** HTTP status of each `NetworkError.code` the relay can produce. Anything else is 502. */
+const STATUS: Readonly<Record<string, number>> = {
+  event: 400, JsonRpcParseError: 400, match: 404, move: 422, opening: 422, rules: 422
+}
+
+function frameOf(stream: StoredStream): Frame {
+  const last = stream.events[stream.events.length - 1]
+  return last === undefined
+    ? stream.match.frame
+    : { turn: last.turn, head: last.head, state: last.state, result: last.result }
+}
+
+function wireOf(event: StoredEvent): WireEvent {
+  return {
+    turn: event.turn, previous: event.previous, seat: event.seat, data: event.data,
+    stateHash: event.stateHash, result: event.result, signature: event.signature
+  }
+}
+
+function sameMove(stored: StoredEvent, event: WireEvent): boolean {
+  return stored.previous === event.previous && stored.seat === event.seat && stored.data === event.data
+    && stored.stateHash === event.stateHash && stored.result === event.result
+}
+
+/**
+ * The hub's relay. Requires the chain services of `chainLayer` and an `EventStore`.
+ *
+ *   GET  .../matches/<matchId>          200 { matchId, events: WireEvent[] }
+ *   POST .../matches/<matchId>/events   200 { status: "appended" | "duplicate" }
+ *
+ * Errors are `{ code, message }` with 400 (malformed), 404 (unknown match, or its
+ * opening is not confirmed on Base yet), 409 (another event holds that turn, or the
+ * head moved), 413 (too large), 422 (bad signature, illegal move, or a publication that
+ * does not serve the pinned module), 502 (chain or store failure).
+ *
+ * The hub runs each match's own WASM module, read from its WasmGame publication and checked
+ * against the module hash the lobby pinned. `builtins` are the module hashes of the Lines and
+ * Takeaway builds shipped with the app. When omitted, the relay derives both hashes from its
+ * bundled modules. `config.rules` must publish exactly those modules in either case.
+ */
+export effect function makeRelay(config: NetworkConfig, builtins?: Builtins) {
+  const catalog = makeCatalog(config, builtins)
+  // Checks the chain, the lobby, and that each configured publication serves a module that boots.
+  try catalog.modules()
+  const watch = makeLobbyWatch(config)
+
+  effect function reply(status: number, body: unknown) {
+    const response: RelayResponse = { status, body: try stringifyJson(body) }
+    return response
+  }
+
+  // A match enters the store only after its opening is verified against confirmed Base state.
+  effect function streamOf(matchId: string) {
+    const store = try EventStore
+    const id = try gameIdOf(config, matchId)
+    const stored = try store.load(matchId)
+    if (stored !== null) return stored
+    const opened = try verifyOpening(config, try watch.refresh(), id, catalog)
+    if (opened === null) return null
+    try store.create(matchId, {
+      game: opened.game, opening: opened.opening, runtime: opened.rules.runtime, frame: opened.frame
+    })
+    return try store.load(matchId)
+  }
+
+  effect function read(matchId: string) {
+    const stream = try streamOf(matchId)
+    if (stream === null) return try reply(404, { code: "unknown-match", message: "Base has not confirmed this match." })
+    return try reply(200, { matchId, events: stream.events.map(wireOf) })
+  }
+
+  effect function append(matchId: string, body: string | null) {
+    if (body === null || body.length > MAX_MOVE_BYTES * 2 + 1024) {
+      return try reply(413, { code: "too-large", message: "Event body is missing or too large." })
+    }
+    const event = try parseWire(try parseJson(body))
+    const stream = try streamOf(matchId)
+    if (stream === null) return try reply(404, { code: "unknown-match", message: "Base has not confirmed this match." })
+    const conflict = { code: "conflict", message: `Turn ${event.turn} does not extend the stream. Reload it and retry.` }
+
+    // A retry of an accepted move succeeds without touching the store.
+    const taken = stream.events[event.turn - 1]
+    if (taken !== undefined) {
+      if (sameMove(taken, event)) return try reply(200, { status: "duplicate" })
+      return try reply(409, conflict)
+    }
+
+    // Channel.accept checks the head link, the seat's EIP-712 signature and the WASM transition.
+    // The stored module was verified against the pinned hash when the match entered the store.
+    const rules = rulesOf(stream.match.runtime)
+    const next = try accept(stream.match.opening, rules, frameOf(stream), moveOf(event), signatureOf(event.signature))
+    const outcome = try (try EventStore).append(matchId, { ...event, head: next.head, state: next.state })
+    if (outcome === "conflict") return try reply(409, conflict)
+    return try reply(200, { status: outcome })
+  }
+
+  effect function route(request: RelayRequest) {
+    const target = /\/matches\/([0-9a-fx:]{1,80})(\/events)?$/.exec(request.path)
+    if (target === null) return try reply(404, { code: "not-found", message: "Unknown relay path." })
+    const matchId = target[1] ?? ""
+    if (target[2] === undefined && request.method === "GET") return try read(matchId)
+    if (target[2] !== undefined && request.method === "POST") return try append(matchId, request.body)
+    return try reply(405, { code: "method", message: `${request.method} is not supported here.` })
+  }
+
+  /** Never fails for request-level problems: every such failure becomes a JSON error response. */
+  effect function handle(request: RelayRequest) {
+    return route(request) catch effect (cause) => {
+      const error = describe(cause)
+      return try reply(STATUS[error.code] ?? 502, { code: error.code, message: error.message })
+    }
+  }
+
+  return { handle }
+}
+
+export interface RelayOptions {
+  /** Validated with `parseConfig`. */
+  readonly config: unknown
+  readonly store: EventStore.Shape
+  /** An HTTP client and the pinned wasmi `GameRuntime`. */
+  readonly platform: Platform
+  /** Module hashes of the shipped Lines and Takeaway builds. See `makeRelay`. */
+  readonly builtins?: Builtins
+}
+
+/** Build the hub runtime once and return a plain request handler. */
+export async function serveRelay(options: RelayOptions): Promise<(request: RelayRequest) => Promise<RelayResponse>> {
+  const config = await runPromise(parseConfig(options.config))
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(chainLayer(config, options.platform), Layer.succeed(EventStore, options.store))
+  )
+  const relay = await runtime.runPromise(makeRelay(config, options.builtins))
+  return (request) => runtime.runPromise(relay.handle(request))
+}

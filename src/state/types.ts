@@ -1,0 +1,143 @@
+/**
+ * The store's public data: intents in, one view snapshot out.
+ * Plain JSON-safe types with no framework imports. `src/ui/schemas.vibe` mirrors
+ * them as Effect schemas and fails the type check if the two drift.
+ */
+import type { GameKind } from "../port.ts"
+
+export type Route = "explore" | "create" | "play"
+export type Theme = "system" | "light" | "dark"
+export type Load = "idle" | "loading" | "ready" | "failed"
+
+export type IntentKind =
+  | "recover-seats"
+  | "resume-seat"
+  | "refund-seat"
+  | "withdraw-credit"
+  | "sync"
+  | "navigate"
+  | "cycle-theme"
+  | "refresh-lobbies"
+  | "request-create-zk"
+  | "request-create"
+  | "request-join"
+  | "confirm-charge"
+  | "retry-charge"
+  | "cancel-charge"
+  | "start-practice"
+  | "restart-practice"
+  | "play-move"
+  | "leave-table"
+  | "load-endpoint"
+  | "copy-endpoint"
+  | "dismiss-notice"
+
+/**
+ * A flat record: `kind` selects the intent, the other fields are its
+ * arguments and are `null` when unused.
+ *
+ *   navigate        route
+ *   request-create  game
+ *   request-join    lobbyId
+ *   start-practice  game
+ *   play-move       move (the single moveData byte, 0..255)
+ */
+export interface Intent {
+  readonly kind: IntentKind
+  readonly route: Route | null
+  readonly game: GameKind | null
+  readonly lobbyId: string | null
+  readonly move: number | null
+}
+
+export const SYNC: Intent = { kind: "sync", route: null, game: null, lobbyId: null, move: null }
+
+export interface CatalogView {
+  readonly game: GameKind
+  readonly name: string
+  readonly rule: string
+  /** `ready` once the engine returned and the UI decoded `initial()`. */
+  readonly phase: Load
+  readonly cells: ReadonlyArray<number>
+  readonly total: number
+}
+
+export interface LobbyView {
+  readonly lobbyId: string
+  readonly game: GameKind
+  readonly gameName: string
+  readonly host: string
+  /** Formatted fee, for example "0.0002 ETH". `null` means no charge. */
+  readonly fee: string | null
+}
+
+export interface LobbiesView {
+  readonly phase: Load
+  readonly items: ReadonlyArray<LobbyView>
+  readonly error: string | null
+}
+
+export interface ConfirmView {
+  readonly kind: "create-lobby" | "join-lobby"
+  readonly gameName: string
+  readonly phase: "quoting" | "ready" | "pending" | "failed"
+  readonly fee: string | null
+  readonly txHash: string | null
+  readonly error: string | null
+}
+
+export interface MoveView {
+  readonly seq: number
+  readonly seat: number
+  readonly label: string
+  /** `local` is a practice move. Live moves are `pending` or `confirmed`. */
+  readonly status: "local" | "pending" | "confirmed"
+}
+
+export interface TableView {
+  readonly agentConfig: string | null
+  readonly matchId: string | null
+  readonly mode: "practice" | "live"
+  readonly game: GameKind
+  readonly gameName: string
+  /** The local player's seat in a live match. `null` in practice. */
+  readonly seat: number | null
+  readonly phase: "loading" | "waiting" | "playing" | "finished" | "failed"
+  readonly status: string
+  readonly cells: ReadonlyArray<number>
+  readonly remaining: number
+  readonly total: number
+  /** Move bytes to offer as controls right now. Empty when it is not the player's turn. */
+  readonly options: ReadonlyArray<number>
+  readonly moves: ReadonlyArray<MoveView>
+  readonly result: number
+  readonly error: string | null
+}
+
+export interface EndpointView {
+  readonly phase: Load
+  readonly url: string | null
+  readonly copied: boolean
+  readonly error: string | null
+}
+
+export interface ArcadeView {
+  /** Increases on every change. */
+  readonly rev: number
+  readonly route: Route
+  readonly theme: Theme
+  readonly walletTables: {
+    readonly authored: ReadonlyArray<import("../port.ts").AuthoredSeat>
+    readonly seats: ReadonlyArray<{matchId:string;game:GameKind;seat:number;refundable:boolean}>
+    readonly phase: Load
+    readonly credit: string | null
+    readonly pending: ReadonlyArray<string>
+  }
+  readonly authored: ReadonlyArray<{ id: string; name: string; description: string }>
+  readonly catalog: ReadonlyArray<CatalogView>
+  readonly lobbies: LobbiesView
+  readonly confirm: ConfirmView | null
+  readonly table: TableView | null
+  readonly endpoint: EndpointView
+  readonly notice: string | null
+}

@@ -1,0 +1,157 @@
+import { AbiCodec, type Address, parseJson, stringifyJson, type Hex } from "@tevm/effect"
+import { accept, moveMessage, propose } from "../channel/Channel.vibe"
+import { LOBBY_ABI, MAX_PUBLISHED_WASM_BYTES, WASM_GAME_ABI, WASM_GAME_BYTECODE } from "./abi.ts"
+import { gameIdOf, NetworkError, type NetworkConfig } from "./config.vibe"
+import {
+  makeCatalog, makeLobbyWatch, readFee, readAddress, readGame, ZERO_ADDRESS,
+  verifyOpening, verifyPublication, verifyRules, type Builtins
+} from "./lobby.vibe"
+import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
+
+const failed = (message: string) => new NetworkError({code:"match", message})
+type Send = (request: RelayRequest) => Promise<RelayResponse>
+
+/**
+ * The unsigned transaction that publishes a game: it deploys an immutable `WasmGame` holding
+ * `wasm` and the hash of `initialState`. Needs only `AbiCodec`, so a host can offer it with
+ * no network configured. The address the transaction creates is the `rules` argument of
+ * `participant(...).create` and of `GameLobby.create`.
+ *
+ * `wasm` is the exact module the Zig build produced. `initialState` is the state bytes its
+ * `game_initial()` writes. Both are lower-case hex. The caller is expected to have run the
+ * module: this function does not, and the lobby's clients refuse a publication whose
+ * initial state hash the module does not reproduce.
+ */
+export effect function publishGame(wasm: Hex, initialState: Hex) {
+  if (WASM_GAME_BYTECODE === undefined) throw failed("This build has no WasmGame bytecode. Regenerate generated/deployment.json.")
+  if (!/^0x0061736d(?:[0-9a-f]{2})*$/.test(wasm)) throw failed("A game is published as WASM module bytes in lower-case hex.")
+  const size = (wasm.length - 2) / 2
+  if (size > MAX_PUBLISHED_WASM_BYTES) {
+    throw failed("This module is " + size + " bytes. One publication holds at most " + MAX_PUBLISHED_WASM_BYTES + ".")
+  }
+  if (!/^0x(?:[0-9a-f]{2})*$/.test(initialState)) throw failed("The initial state must be lower-case hex.")
+  const codec = try AbiCodec
+  const moduleHash = try codec.keccak256(wasm)
+  const initialStateHash = try codec.keccak256(initialState)
+  const data = try codec.encodeDeployData(WASM_GAME_ABI, WASM_GAME_BYTECODE, [wasm, initialStateHash])
+  // EIP-3860 counts the constructor bytecode and the ABI framing in its 49,152 bytes.
+  if ((data.length - 2) / 2 > 49152) throw failed("This module is too large to publish in one Base transaction.")
+  return {chainId:8453, value:"0x0", data, moduleHash, initialStateHash}
+}
+
+/**
+ * Lobby and match actions for an agent that plays one game. `game` is always the game's
+ * identity: the Keccak-256 of its WASM module bytes. Every action that returns a transaction
+ * to pay first loads the module from its publication and checks it against that identity.
+ */
+export function participant(config: NetworkConfig, send: Send, builtins?: Builtins) {
+  const watch = makeLobbyWatch(config)
+  const catalog = makeCatalog(config, builtins)
+  effect function relay(request: RelayRequest) {
+    const reply = try Effect.tryPromise({ try: () => send(request), catch: () => failed("Game hub is offline.") })
+    if (reply.status !== 200) throw failed("The game hub refused the request (" + reply.status + ").")
+    return try parseJson(reply.body)
+  }
+  effect function inspect(game: string, matchId: string) {
+    const id = try gameIdOf(config, matchId)
+    const opened = try verifyOpening(config, try watch.refresh(), id, catalog)
+    if (!opened || opened.opening.rulesHash !== game) throw failed("This match does not belong to the requested game.")
+    const body = try relay({method:"GET",path:"/matches/" + matchId,body:null})
+    if (!body || typeof body !== "object" || !("matchId" in body) || body.matchId !== matchId ||
+      !("events" in body) || !Array.isArray(body.events)) throw failed("Invalid event stream.")
+    const events: WireEvent[] = []
+    let frame = opened.frame
+    for (const raw of body.events) {
+      const event = try parseWire(raw)
+      frame = try accept(opened.opening, opened.rules, frame, moveOf(event), signatureOf(event.signature))
+      events.push(event)
+    }
+    return {id, opened, events, frame}
+  }
+  effect function observe(game: string, matchId: string) {
+    const { opened, frame } = try inspect(game, matchId)
+    return { opening: opened.opening, frame }
+  }
+  effect function prepare(game: string, matchId: string, seat: number, data: Hex) {
+    const {opened, frame} = try inspect(game, matchId)
+    const {move} = try propose(opened.rules, frame, seat, data)
+    const statement = moveMessage(opened.opening,move)
+    return {move, typedData:{...statement, types:{...statement.types, EIP712Domain:[
+      {name:"name",type:"string"},{name:"version",type:"string"},{name:"chainId",type:"uint256"},{name:"verifyingContract",type:"address"}
+    ]}}}
+  }
+  effect function submit(game: string, matchId: string, input: unknown) {
+    const event = try parseWire(input)
+    const {opened,frame,events} = try inspect(game,matchId)
+    const taken = events[event.turn - 1]
+    if (taken !== undefined) {
+      if ((try stringifyJson(taken)) === (try stringifyJson(event))) return "Recorded."
+      throw failed("Another move holds that turn.")
+    }
+    try accept(opened.opening,opened.rules,frame,moveOf(event),signatureOf(event.signature))
+    try relay({method:"POST",path:"/matches/" + matchId + "/events",body:try stringifyJson(event)})
+    return "Recorded."
+  }
+  effect function witness(game: string, matchId: string) {
+    const {id,opened,frame,events} = try inspect(game,matchId)
+    if (frame.result === 0 || events.length === 0) throw failed("The game is still running.")
+    const block = (try watch.refresh()).block
+    const record = try readGame(config,id,block)
+    if (record.mode !== 1n || record.openingHash !== opened.opening.openingHash) throw failed("This game did not select ZK settlement.")
+    const hub = try readAddress(config,"hub",block)
+    const opening = {chainId:8453,lobby:config.lobby,gameId:id.toString(),rules:record.rules,
+      settingsHash:record.settingsHash,mode:1,verifier:record.verifier,feePerSeat:record.feePerSeat.toString(),
+      hub,seats:record.seats,openedAt:record.openedAt.toString(),settleDeadline:record.settleDeadline.toString()}
+    const count = frame.turn.toString(16).padStart(64,"0")
+    const result = frame.result.toString(16).padStart(64,"0")
+    const stateHash = try (try AbiCodec).keccak256(frame.state)
+    const publicValues = record.openingHash + frame.head.slice(2) + count + stateHash.slice(2) + result
+    return {opening,module:opened.rules.runtime,events,head:frame.head,publicValues}
+  }
+  // The hub submits the terminal canonical stream. In ZK mode the lobby also verifies its proof.
+  effect function settlement(game: string, matchId: string, proof: Hex) {
+    const {id,frame,events} = try inspect(game,matchId)
+    const final = events[events.length-1]
+    if (!final || frame.result === 0) throw failed("The game is still running.")
+    const claim = [frame.head, frame.turn, final.stateHash, frame.result]
+    const data = try (try AbiCodec).encodeFunctionData(LOBBY_ABI, "settle", [id,claim,frame.state,proof])
+    return {chainId:8453, from:try readAddress(config,"hub"), to:config.lobby, value:"0x0", data}
+  }
+  /** `rules` is the address of the game's WasmGame publication. */
+  effect function create(game: string, rules: Address, proof: number) {
+    if (proof !== 0 && proof !== 1) throw failed("Unknown proof mode.")
+    if (typeof rules !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(rules)) throw failed("Provide the address of the game's publication.")
+    try catalog.modules()
+    const codec = try AbiCodec
+    // The lobby pins the hash of whatever `rules.wasm()` serves. It must be this game, and the
+    // module must reproduce the published initial state, before anyone pays to create a table.
+    const publication = try verifyPublication(config, rules.toLowerCase() as Address)
+    if (publication.moduleHash !== game) throw failed("The published module differs from this game.")
+    if (proof === 1 && (try readAddress(config, "zkVerifier")) === ZERO_ADDRESS) throw failed("ZK is unavailable.")
+    const fee = try readFee(config,proof)
+    const settings = "0x0000000000000000000000000000000000000000000000000000000000000000"
+    return {chainId:8453,to:config.lobby,value:"0x" + fee.toString(16),
+      data:try codec.encodeFunctionData(LOBBY_ABI,"create",[publication.address,settings,proof,0])}
+  }
+  effect function join(game: string, matchId: string) {
+    try catalog.modules()
+    const id = try gameIdOf(config, matchId)
+    const record = try readGame(config,id,"latest")
+    if (record.status !== 1n || record.rulesCodeHash !== game) throw failed("No open lobby for this game.")
+    // Load the module and check it against the pinned hash and initial state before the fee.
+    try verifyRules(config, record)
+    return {chainId:8453,to:config.lobby,value:"0x" + record.feePerSeat.toString(16),
+      data:try (try AbiCodec).encodeFunctionData(LOBBY_ABI,"join",[id])}
+  }
+  effect function tables(game: string) {
+    const view = try watch.refresh()
+    const found: {matchId:string;status:string}[] = []
+    for (const table of view.games.values()) {
+      if (table.status === "closed") continue
+      const record = try readGame(config,table.id,view.block)
+      if (record.rulesCodeHash === game) found.push({matchId:"8453:" + config.lobby + ":" + table.id.toString(),status:table.status})
+    }
+    return found
+  }
+  return {observe, prepare, submit, witness, settlement, create, join, tables}
+}

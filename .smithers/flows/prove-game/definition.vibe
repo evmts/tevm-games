@@ -1,0 +1,10 @@
+import { Action, Flow } from "@smthrs/flow"
+import { Node } from "@smthrs/plan"
+
+const payload = {game:Schema.String, matchId:Schema.String, head:Schema.String}
+export const ProveGame = Action.make("arcade/ProveGame",{payload,success:Schema.String})
+export default Flow.make("prove-game",{
+  description:"Prove a completed game with SP1 and return its verified settlement proof.",
+  payload, success:Schema.String,
+  body:Node.capture({action:ProveGame.name,implementationVersion:"1"},input=>ProveGame.call(input))
+})

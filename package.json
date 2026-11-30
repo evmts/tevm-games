@@ -1,0 +1,57 @@
+{
+  "name": "tevm-games",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "games": "node scripts/compile-games.mjs",
+    "runtime": "node runtime/build.mjs",
+    "renderer": "node scripts/build-renderer.mjs",
+    "artifacts": "node scripts/compile-games.mjs && node runtime/build.mjs && node scripts/build-renderer.mjs",
+    "dev": "vite",
+    "build": "vibelang -p tsconfig.json && vite build && vite build --config worker.vite.config.ts",
+    "test": "node --import=vibelang/register --test test/*.test.mjs runtime/test.mjs prover/test/*.mjs",
+    "test:contracts": "forge test --root contracts",
+    "deploy": "bun run build && alchemy deploy",
+    "start": "node --import=vibelang/register agent/serve.mjs",
+    "mcp": "node --import=vibelang/register agent/mcp.mjs",
+    "pack:libraries": "node scripts/prepare-libraries.mjs",
+    "prepare:libraries": "node scripts/prepare-libraries.mjs",
+    "operator": "node --import=vibelang/register agent/operator.mjs"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c6",
+    "@tevm/effect": "file:./.packages/tevm-effect-0.1.0.tgz",
+    "@tevm/voltaire": "0.4.0",
+    "effect": "4.1.6",
+    "vibelang-runtime": "0.0.15",
+    "voltaire-effect": "file:./.packages/voltaire-effect-2.0.0.tgz",
+    "@effect/platform-bun": "4.1.6",
+    "@effect/platform-node": "4.1.6",
+    "@effect/platform-node-shared": "4.1.6",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c6",
+    "@smthrs/engine-store": "1.0.0-rc.18",
+    "@smthrs/flow": "1.0.0-rc.18",
+    "@smthrs/plan": "1.0.0-rc.18",
+    "@smthrs/platform-node": "1.0.0-rc.18",
+    "@smthrs/chain": "file:./.packages/smthrs-chain-0.1.0.tgz"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.85",
+    "alchemy": "2.0.0-beta.85",
+    "vibelang": "0.0.15",
+    "vibelang-vite": "0.0.15",
+    "vite": "8.3.5"
+  },
+  "overrides": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c6",
+    "effect": "4.1.6",
+    "@effect/platform-node": "4.1.6",
+    "@effect/platform-node-shared": "4.1.6",
+    "vibelang-runtime": "0.0.15",
+    "@smthrs/core": "1.0.0-rc.18",
+    "@smthrs/model": "1.0.0-rc.18",
+    "@smthrs/memory": "1.0.0-rc.18",
+    "@smthrs/registry": "1.0.0-rc.18",
+    "@smthrs/capability": "1.0.0-rc.18"
+  }
+}

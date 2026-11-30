@@ -1,0 +1,37 @@
+import { AbiCodec, utf8ToHex, type Address as EthAddress, type Hex } from "@tevm/effect"
+import { Eip712 } from "voltaire-effect/crypto"
+import { Address, Hex as Bytes } from "voltaire-effect/primitives"
+import { OPENING_ABI } from "../../network/abi.ts"
+import { openChannel, propose, moveMessage, accept } from "../../channel/Channel.vibe"
+import { stateAfter, type Rules } from "../../channel/Rules.vibe"
+
+export effect function proofVector(rules: Rules) {
+  const codec = try AbiCodec
+  effect function hashArgs(name: string, args: readonly unknown[]) {
+    const call = try codec.encodeFunctionData(OPENING_ABI,name,args)
+    return try codec.keccak256(("0x" + call.slice(10)) as Hex)
+  }
+  const key = new Uint8Array(32)
+  key[31] = 1
+  const first = Address.toHex(try Address.fromPrivateKey(key))
+  const seats: readonly [EthAddress,EthAddress] = [first,"0x2222222222222222222222222222222222222222"]
+  const fields = {
+    chainId:8453, lobby:"0x1111111111111111111111111111111111111111" as EthAddress, gameId:1,
+    rules:"0x3333333333333333333333333333333333333333", hub:"0x4444444444444444444444444444444444444444",
+    verifier:"0x5555555555555555555555555555555555555555", feePerSeat:10,
+    settingsHash:"0x0000000000000000000000000000000000000000000000000000000000000000",mode:1,seats,openedAt:100,settleDeadline:3700
+  }
+  const rulesHash = try codec.keccak256(rules.runtime)
+  const initial = try codec.keccak256(try stateAfter(rules))
+  const config = try hashArgs("config",[fields.rules,rulesHash,initial,fields.settingsHash,fields.mode,fields.verifier,fields.feePerSeat])
+  const parties = try hashArgs("parties",[fields.hub,...seats,fields.openedAt,fields.settleDeadline])
+  const typeHash = try codec.keccak256(utf8ToHex("TevmGames.WasmOpening.v1"))
+  const openingHash = try hashArgs("opening",[typeHash,fields.chainId,fields.lobby,fields.gameId,config,parties])
+  const opening = {...fields,openingHash,rulesHash}
+  const frame = try openChannel(opening,rules)
+  const {move} = try propose(rules,frame,0,"0x01")
+  const sig = try Eip712.signTypedData(moveMessage(opening,move),key)
+  const final = try accept(opening,rules,frame,move,sig)
+  const signature = try Bytes.fromBytes(new Uint8Array([...sig.r,...sig.s,sig.v]))
+  return {opening:fields,events:[{...move,signature}],expected:{openingHash,head:final.head,count:1,stateHash:move.stateHash,result:final.result}}
+}

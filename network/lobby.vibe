@@ -1,0 +1,457 @@
+import {
+  AbiCodec, getChainId, getCode, HttpTransport, readContract, utf8ToHex,
+  type Address, type BlockSelector, type Hex
+} from "@tevm/effect"
+import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
+import type { HttpClient } from "effect/http"
+import { Eip712Live } from "voltaire-effect/crypto"
+import { Hex as HexBytes } from "voltaire-effect/primitives"
+import type { GameRuntime } from "../channel/Rules.vibe"
+import games from "../generated/games.json" with { type: "json" }
+import { GAME_FIELDS, LOBBY_ABI, MAX_WASM_BYTES, OPENING_ABI, OPENING_TYPE, WASM_GAME_ABI } from "./abi.ts"
+import { BASE, BASE_ID, describe, NetworkError, type NetworkConfig, type ProofMode } from "./config.vibe"
+import { openChannel, readLobbyEvents, type Frame, type GameKind, type Opening, type Rules } from "./refs.vibe"
+
+export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
+const ZERO_HASH = "0x0000000000000000000000000000000000000000000000000000000000000000"
+
+/** What the integrator supplies: an HTTP client and the pinned wasmi runtime that runs game modules. */
+export type Platform = Layer.Layer<HttpClient.HttpClient | GameRuntime, unknown>
+
+/**
+ * Services shared by the client and the hub. All chain reads use the @tevm/effect
+ * `Transport` over `config.rpc`; ABI work and Keccak use the Voltaire codec; signature
+ * checks use voltaire-effect's EIP-712 service.
+ */
+export function chainLayer(config: NetworkConfig, platform: Platform) {
+  return Layer.mergeAll(Layer.provideMerge(HttpTransport(config.rpc), platform), VoltaireAbiCodecLive, Eip712Live)
+}
+
+// ---------------------------------------------------------------------------
+// Decoding. Codecs may return addresses and hashes as strings or as bytes.
+// ---------------------------------------------------------------------------
+
+const unreadable = (name: string) =>
+  new NetworkError({ code: "decode", message: `The lobby returned an unreadable "${name}" value.` })
+
+function hex(value: unknown): Hex | null {
+  if (value instanceof Uint8Array) return HexBytes.bytesToHex(value) as Hex
+  return typeof value === "string" && /^0x[0-9a-fA-F]*$/.test(value) ? value.toLowerCase() as Hex : null
+}
+
+export effect function hexField(source: Readonly<Record<string, unknown>>, name: string) {
+  const value = hex(source[name])
+  if (value === null) throw unreadable(name)
+  return value
+}
+
+export effect function uintField(source: Readonly<Record<string, unknown>>, name: string) {
+  const value = source[name]
+  if (typeof value === "bigint") return value
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw unreadable(name)
+  return try Effect.try({ try: () => BigInt(value), catch: () => unreadable(name) })
+}
+
+// ---------------------------------------------------------------------------
+// Lobby reads
+// ---------------------------------------------------------------------------
+
+effect function read(config: NetworkConfig, functionName: string, args: ReadonlyArray<unknown>, blockTag: BlockSelector) {
+  return try readContract({ address: config.lobby, abi: LOBBY_ABI, functionName, args, blockTag })
+}
+
+/** `hub()` or `zkVerifier()`. */
+export effect function readAddress(config: NetworkConfig, name: "hub" | "zkVerifier", block: BlockSelector = "latest") {
+  return try hexField({ [name]: try read(config, name, [], block) }, name)
+}
+
+export effect function readCredit(config: NetworkConfig, account: Address, block: BlockSelector) {
+  return try uintField({ credit: try read(config, "credits", [account], block) }, "credit")
+}
+
+/** The immutable per-seat fee of a proof mode, read from `GameLobby.quote`. */
+export effect function readFee(config: NetworkConfig, mode: ProofMode) {
+  return try uintField({ fee: try read(config, "quote", [mode], "latest") }, "fee")
+}
+
+export interface GameRecord {
+  readonly rules: Address
+  readonly rulesCodeHash: Hex
+  readonly initialStateHash: Hex
+  readonly settingsHash: Hex
+  readonly mode: bigint
+  /** `GameLobby.Status`: 0 None, 1 Open, 2 Active, 3 Settled, 4 Refunded. */
+  readonly status: bigint
+  readonly verifier: Address
+  readonly feePerSeat: bigint
+  readonly seats: readonly [Address, Address]
+  readonly joinDeadline: bigint
+  readonly openedAt: bigint
+  readonly settleDeadline: bigint
+  readonly openingHash: Hex
+}
+
+/** `GameLobby.getGame(id)` at `block`. */
+export effect function readGame(config: NetworkConfig, id: bigint, block: BlockSelector) {
+  const raw = try read(config, "getGame", [id], block)
+  const fields: Record<string, unknown> = Array.isArray(raw)
+    ? Object.fromEntries(GAME_FIELDS.map((name, index) => [name, raw[index]]))
+    : typeof raw === "object" && raw !== null ? raw as Record<string, unknown> : {}
+  const seats = fields["seats"]
+  const pair = Array.isArray(seats) ? { seat0: seats[0], seat1: seats[1] } : {}
+  const game: GameRecord = {
+    rules: try hexField(fields, "rules"),
+    rulesCodeHash: try hexField(fields, "rulesCodeHash"),
+    initialStateHash: try hexField(fields, "initialStateHash"),
+    settingsHash: try hexField(fields, "settingsHash"),
+    mode: try uintField(fields, "mode"),
+    status: try uintField(fields, "status"),
+    verifier: try hexField(fields, "verifier"),
+    feePerSeat: try uintField(fields, "feePerSeat"),
+    seats: [try hexField(pair, "seat0"), try hexField(pair, "seat1")],
+    joinDeadline: try uintField(fields, "joinDeadline"),
+    openedAt: try uintField(fields, "openedAt"),
+    settleDeadline: try uintField(fields, "settleDeadline"),
+    openingHash: try hexField(fields, "openingHash")
+  }
+  return game
+}
+
+// ---------------------------------------------------------------------------
+// Game modules. A game is the WASM bytes a WasmGame contract publishes. Its identity is the
+// Keccak-256 of those bytes. No caller may run a module before `boot` has checked that hash.
+// ---------------------------------------------------------------------------
+
+/** The values `GameLobby.create` pins for a game. `GameRecord` is one. */
+export interface Pinned {
+  /** The WasmGame publication contract. */
+  readonly rules: Address
+  /** Keccak-256 of the module bytes. */
+  readonly rulesCodeHash: Hex
+  readonly initialStateHash: Hex
+}
+
+const rulesFault = (message: string) => new NetworkError({ code: "rules", message })
+
+/** The rules value `Channel.vibe` and `Rules.vibe` run: the module bytes, nothing else. */
+export function rulesOf(wasm: Hex): Rules {
+  return { runtime: wasm }
+}
+
+effect function publicationRead(rules: Address, functionName: "wasm" | "initialStateHash", block: BlockSelector) {
+  const raw = try Effect.mapError(
+    readContract({ address: rules, abi: WASM_GAME_ABI, functionName, args: [], blockTag: block }),
+    (cause) => rulesFault(`Contract ${rules} does not publish a game module (${functionName}: ${describe(cause).message}).`)
+  )
+  const value = hex(raw)
+  if (value === null) throw rulesFault(`Contract ${rules} returned an unreadable ${functionName} value.`)
+  return value
+}
+
+/**
+ * The bytes `WasmGame.wasm()` serves at `block`. This is untrusted input: it is only checked
+ * to be a WASM binary within the protocol's size limit. Compare its hash before using it.
+ */
+export effect function readWasm(rules: Address, block: BlockSelector = "latest") {
+  const wasm = try publicationRead(rules, "wasm", block)
+  const size = (wasm.length - 2) / 2
+  if (size > MAX_WASM_BYTES) throw rulesFault(`The module at ${rules} is ${size} bytes. The limit is ${MAX_WASM_BYTES}.`)
+  if (!wasm.startsWith("0x0061736d")) throw rulesFault(`Contract ${rules} does not publish a WASM module.`)
+  return wasm
+}
+
+// The single gate between published bytes and execution. The bytes must hash to the pinned
+// module hash, and the module's `game_initial()` state must hash to the pinned initial state
+// and still be playable.
+effect function boot(pinned: Pinned, wasm: Hex, opening: Opening) {
+  const codec = try AbiCodec
+  const actual = try codec.keccak256(wasm)
+  if (actual !== pinned.rulesCodeHash || actual !== opening.rulesHash) {
+    throw rulesFault(`Contract ${pinned.rules} serves module ${actual}, not the pinned ${pinned.rulesCodeHash}.`)
+  }
+  const rules = rulesOf(wasm)
+  const frame = try openChannel(opening, rules)
+  if ((try codec.keccak256(frame.state)) !== pinned.initialStateHash) {
+    throw rulesFault(`Module ${actual} does not start from the pinned initial state.`)
+  }
+  if (frame.result !== 0) throw rulesFault(`Module ${actual} starts in a finished position.`)
+  return { rules, frame }
+}
+
+function draft(config: NetworkConfig, pinned: Pinned, seats: readonly [Address, Address], openingHash: Hex): Opening {
+  return { chainId: BASE, lobby: config.lobby, openingHash, rulesHash: pinned.rulesCodeHash, seats }
+}
+
+export interface Publication {
+  readonly address: Address
+  /** Keccak-256 of the bytes `wasm()` served, computed here. `moduleHash()` is not consulted. */
+  readonly moduleHash: Hex
+  readonly initialStateHash: Hex
+  readonly rules: Rules
+}
+
+/**
+ * Read a WasmGame publication and prove it is self-consistent: the module runs in the pinned
+ * runtime and `game_initial()` produces the state whose hash the contract publishes. These are
+ * the two values `GameLobby.create` would pin. Run this before paying to create a game.
+ */
+export effect function verifyPublication(config: NetworkConfig, address: Address, block: BlockSelector = "latest") {
+  const wasm = try readWasm(address, block)
+  const moduleHash = try (try AbiCodec).keccak256(wasm)
+  const initialStateHash = try publicationRead(address, "initialStateHash", block)
+  const pinned: Pinned = { rules: address, rulesCodeHash: moduleHash, initialStateHash }
+  const { rules } = try boot(pinned, wasm, draft(config, pinned, [ZERO_ADDRESS, ZERO_ADDRESS], ZERO_HASH))
+  const publication: Publication = { address, moduleHash, initialStateHash, rules }
+  return publication
+}
+
+/**
+ * Load the module of a lobby game and prove it is the one the lobby pinned: same bytes hash,
+ * same initial state. Run this before paying to join a game. Returns the rules and turn 0.
+ */
+export effect function verifyRules(config: NetworkConfig, record: GameRecord, block: BlockSelector = "latest") {
+  const wasm = try readWasm(record.rules, block)
+  return try boot(record, wasm, draft(config, record, record.seats, record.openingHash))
+}
+
+/** Module hash of each game this app renders with a bespoke board. */
+export type Builtins = Readonly<Record<GameKind, Hex>>
+
+const KINDS: ReadonlyArray<GameKind> = ["lines", "takeaway"]
+
+/**
+ * Fail unless the RPC serves Base, the lobby is a Base GameLobby, and each configured rules
+ * address is a WasmGame publication whose module boots. Returns the module hash of each.
+ */
+export effect function verifyDeployment(config: NetworkConfig) {
+  const chain = try getChainId()
+  if (chain !== BASE_ID) {
+    throw new NetworkError({ code: "wrong-chain", message: `config.rpc serves chain ${chain}, not Base (${BASE}).` })
+  }
+  if ((try getCode(config.lobby)).length <= 2) {
+    throw new NetworkError({ code: "config", message: `Invalid network config: no contract is deployed at lobby ${config.lobby}.` })
+  }
+  const deployed = try uintField({ chain: try read(config, "deployChainId", [], "latest") }, "chain")
+  if (deployed !== BASE_ID) {
+    throw new NetworkError({ code: "config", message: `Invalid network config: lobby ${config.lobby} is not a Base GameLobby.` })
+  }
+  const published = (kind: GameKind) => Effect.mapError(
+    verifyPublication(config, config.rules[kind]),
+    (cause) => new NetworkError({ code: "config", message: `Invalid network config: rules.${kind} ${config.rules[kind]}: ${describe(cause).message}` })
+  )
+  const modules: Builtins = {
+    lines: (try published("lines")).moduleHash,
+    takeaway: (try published("takeaway")).moduleHash
+  }
+  if (modules.lines === modules.takeaway) {
+    throw new NetworkError({ code: "config", message: "Invalid network config: rules.lines and rules.takeaway publish the same module." })
+  }
+  return modules
+}
+
+/**
+ * Decides which games get a bespoke board. A game is "lines" or "takeaway" only when the
+ * module hash the lobby pinned for it equals that built-in's module hash exactly. The
+ * publication address plays no part, so a contract cannot borrow a built-in's renderer.
+ *
+ * Default to the hashes of the bundled Zig modules. An embedding client can supply the
+ * hashes of its own builds; in both cases the configured publications must match.
+ */
+export function makeCatalog(config: NetworkConfig, expected?: Builtins) {
+  let known: Builtins | null = null
+  const pinned = new Map<bigint, Hex>()
+
+  /** Runs `verifyDeployment` on first use. */
+  effect function modules() {
+    if (known !== null) return known
+    const found = try verifyDeployment(config)
+    const codec = try AbiCodec
+    for (const kind of KINDS) {
+      const wanted = expected?.[kind] ?? (try codec.keccak256(games[kind].runtime as Hex))
+      if (found[kind] !== wanted.toLowerCase()) {
+        throw new NetworkError({
+          code: "config",
+          message: `Invalid network config: rules.${kind} publishes module ${found[kind]}. This app expects ${wanted}.`
+        })
+      }
+    }
+    known = found
+    return found
+  }
+
+  effect function kindOfModule(moduleHash: Hex) {
+    const builtins = try modules()
+    for (const kind of KINDS) {
+      if (builtins[kind] === moduleHash) return kind
+    }
+    return null
+  }
+
+  /** The built-in that lobby game `id` runs, from the module hash the lobby pinned for it. */
+  effect function kindOfGame(id: bigint, block: BlockSelector) {
+    const cached = pinned.get(id)
+    if (cached !== undefined) return try kindOfModule(cached)
+    const moduleHash = (try readGame(config, id, block)).rulesCodeHash
+    // A pinned hash never changes. An absent game reads as zero and must not be remembered.
+    if (moduleHash !== ZERO_HASH) pinned.set(id, moduleHash)
+    return try kindOfModule(moduleHash)
+  }
+
+  return { modules, kindOfModule, kindOfGame }
+}
+
+export type Catalog = ReturnType<typeof makeCatalog>
+
+// ---------------------------------------------------------------------------
+// Confirmed lobby view, folded from logs
+// ---------------------------------------------------------------------------
+
+export interface LobbyGame {
+  readonly id: bigint
+  readonly host: Address
+  readonly rules: Address
+  readonly mode: bigint
+  readonly hostSeat: bigint
+  readonly feePerSeat: bigint
+  readonly joinDeadline: bigint
+  readonly status: "open" | "active" | "closed"
+  /** Set by a confirmed ChannelOpened event. */
+  readonly opened: { readonly openingHash: Hex; readonly seats: readonly [Address, Address] } | null
+}
+
+export interface LobbyView {
+  /** The confirmed ("safe") Base block this view reflects. */
+  readonly block: bigint
+  readonly games: ReadonlyMap<bigint, LobbyGame>
+}
+
+/**
+ * Incremental view of the lobby. `refresh` reads only confirmed logs through
+ * `readLobbyEvents`, starting after the last block it folded, so each call costs a
+ * few RPC requests once the first scan from `config.firstBlock` is done.
+ */
+export function makeLobbyWatch(config: NetworkConfig) {
+  const games = new Map<bigint, LobbyGame>()
+  let next = config.firstBlock
+  let block = 0n
+
+  effect function refresh() {
+    const codec = try AbiCodec
+    const from = next
+    const page = try readLobbyEvents({ chainId: BASE_ID, lobby: config.lobby, firstBlock: from })
+    const changes: Array<LobbyGame | { readonly id: bigint; readonly opened: LobbyGame["opened"] } | { readonly id: bigint }> = []
+    for (const log of page.events) {
+      const event = try codec.decodeEventLog(LOBBY_ABI, log)
+      if (event.eventName === "Withdrawn") continue
+      const id = try uintField(event.args, "id")
+      if (event.eventName === "GameCreated") {
+        changes.push({
+          id,
+          host: try hexField(event.args, "creator"),
+          rules: try hexField(event.args, "rules"),
+          mode: try uintField(event.args, "mode"),
+          hostSeat: try uintField(event.args, "seat"),
+          feePerSeat: try uintField(event.args, "feePerSeat"),
+          joinDeadline: try uintField(event.args, "joinDeadline"),
+          status: "open",
+          opened: null
+        })
+      } else if (event.eventName === "ChannelOpened") {
+        changes.push({
+          id,
+          opened: {
+            openingHash: try hexField(event.args, "openingHash"),
+            seats: [try hexField(event.args, "seat0"), try hexField(event.args, "seat1")]
+          }
+        })
+      } else {
+        changes.push({ id })
+      }
+    }
+    // Everything above may suspend. Fold only if no concurrent refresh folded this range first.
+    if (from === next) {
+      for (const change of changes) {
+        const known = games.get(change.id)
+        if ("host" in change) games.set(change.id, change)
+        else if (known !== undefined && "opened" in change) games.set(change.id, { ...known, status: "active", opened: change.opened })
+        else if (known !== undefined) games.set(change.id, { ...known, status: "closed" })
+      }
+      if (page.block >= next) next = page.block + 1n
+      block = page.block
+    }
+    const view: LobbyView = { block, games }
+    return view
+  }
+
+  return { refresh }
+}
+
+// ---------------------------------------------------------------------------
+// Verified opening
+// ---------------------------------------------------------------------------
+
+export interface OpenedMatch {
+  /** The built-in whose exact module this match runs, or `null` for any other module. */
+  readonly game: GameKind | null
+  readonly opening: Opening
+  /** The verified WASM module. Its Keccak-256 is `opening.rulesHash`. */
+  readonly rules: Rules
+  /** Turn 0: the state `game_initial()` wrote, with `head = openingHash`. */
+  readonly frame: Frame
+}
+
+effect function encoded(name: "config" | "parties" | "opening", args: ReadonlyArray<unknown>) {
+  const codec = try AbiCodec
+  const call = try codec.encodeFunctionData(OPENING_ABI, name, args)
+  return try codec.keccak256(`0x${call.slice(10)}`)
+}
+
+/**
+ * Build the channel opening of game `id` from the confirmed view, or return `null`
+ * while no ChannelOpened event is confirmed.
+ *
+ * Nothing is taken on trust from the log or the relay. The lobby record is read at the
+ * view's block, `openingHash` is recomputed exactly as `GameLobby._openingHash` does
+ * (chain ID, lobby address, game ID, publication, module hash, initial state, settings,
+ * mode, verifier, fee, hub, seats, deadlines) and must equal both the logged and the
+ * stored hash. The WASM module is read from the publication's `wasm()` at the same block
+ * and must hash to the pinned module hash and produce the pinned initial state.
+ */
+export effect function verifyOpening(config: NetworkConfig, view: LobbyView, id: bigint, catalog: Catalog) {
+  const entry = view.games.get(id)
+  if (entry === undefined || entry.opened === null) return null
+  const mismatch = (what: string) =>
+    new NetworkError({ code: "opening", message: `Game ${id} failed opening verification: ${what}.` })
+
+  const record = try readGame(config, id, view.block)
+  const hub = try readAddress(config, "hub", view.block)
+  if (record.mode !== 0n && record.mode !== 1n) throw mismatch(`unknown proof mode ${record.mode}`)
+  const codec = try AbiCodec
+  const openingHash = try encoded("opening", [
+    try codec.keccak256(utf8ToHex(OPENING_TYPE)),
+    BASE_ID,
+    config.lobby,
+    id,
+    try encoded("config", [
+      record.rules, record.rulesCodeHash, record.initialStateHash, record.settingsHash,
+      record.mode, record.verifier, record.feePerSeat
+    ]),
+    try encoded("parties", [hub, record.seats[0], record.seats[1], record.openedAt, record.settleDeadline])
+  ])
+  if (openingHash !== record.openingHash || openingHash !== entry.opened.openingHash) throw mismatch("opening hash differs from the chain")
+  if (record.rules !== entry.rules) throw mismatch("rules differ from the GameCreated event")
+  if (record.seats[0] !== entry.opened.seats[0] || record.seats[1] !== entry.opened.seats[1]) throw mismatch("seats differ from the ChannelOpened event")
+
+  const opening: Opening = {
+    chainId: BASE,
+    lobby: config.lobby,
+    openingHash,
+    rulesHash: record.rulesCodeHash,
+    seats: record.seats
+  }
+  const { rules, frame } = try boot(record, try readWasm(record.rules, view.block), opening)
+  // A bespoke board is offered only for the exact module of a built-in.
+  const game = try catalog.kindOfModule(record.rulesCodeHash)
+  const opened: OpenedMatch = { game, opening, rules, frame }
+  return opened
+}

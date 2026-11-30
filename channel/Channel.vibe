@@ -1,0 +1,85 @@
+import { AbiCodec, type Address, type Hex } from "@tevm/effect"
+import { Eip712 } from "voltaire-effect/crypto"
+import { Address as Addresses, Hex as HexBytes } from "voltaire-effect/primitives"
+import { resultOf, stateAfter, type Rules } from "./Rules.vibe"
+
+/** Taken from a confirmed ChannelOpened event and the lobby record at that block. */
+export interface Opening {
+  readonly chainId: number
+  readonly lobby: Address
+  readonly openingHash: Hex
+  readonly rulesHash: Hex
+  readonly seats: readonly [Address, Address]
+}
+
+export interface Frame {
+  readonly turn: number
+  readonly head: Hex
+  readonly state: Hex
+  readonly result: number
+}
+
+export interface Move {
+  readonly turn: number
+  readonly previous: Hex
+  readonly seat: number
+  readonly data: Hex
+  readonly stateHash: Hex
+  readonly result: number
+}
+
+export error InvalidChannelEvent { reason: string }
+
+// openingHash commits to the Base game ID, rules, players, fees and verifier.
+// The hash of each signed message becomes the head that the next player signs.
+export function moveMessage(opening: Opening, move: Move) {
+  return {
+    domain: { name: "Tevm Games", version: "1", chainId: opening.chainId, verifyingContract: opening.lobby },
+    types: { Move: [
+      { name: "openingHash", type: "bytes32" }, { name: "turn", type: "uint64" },
+      { name: "previous", type: "bytes32" }, { name: "seat", type: "uint8" },
+      { name: "data", type: "bytes" }, { name: "stateHash", type: "bytes32" },
+      { name: "result", type: "uint8" }
+    ] },
+    primaryType: "Move",
+    message: { openingHash: opening.openingHash, ...move }
+  }
+}
+
+export effect function openChannel(opening: Opening, rules: Rules) {
+  const codec = try AbiCodec
+  if ((try codec.keccak256(rules.runtime)) !== opening.rulesHash) {
+    throw new InvalidChannelEvent({ reason: "rules bytecode mismatch" })
+  }
+  const state = try stateAfter(rules)
+  return { turn: 0, state, head: opening.openingHash, result: try resultOf(rules, state) }
+}
+
+export effect function propose(rules: Rules, frame: Frame, seat: number, data: Hex) {
+  if (frame.result !== 0 || (seat !== 0 && seat !== 1)) {
+    throw new InvalidChannelEvent({ reason: "invalid seat or closed channel" })
+  }
+  const state = try stateAfter(rules, { state: frame.state, seat, data })
+  const codec = try AbiCodec
+  const move: Move = { turn: frame.turn + 1, previous: frame.head, seat, data,
+    stateHash: try codec.keccak256(state), result: try resultOf(rules, state) }
+  return { move, state }
+}
+
+export effect function accept(opening: Opening, rules: Rules, frame: Frame, move: Move, sig: Eip712.Eip712Signature) {
+  if (frame.turn + 1 !== move.turn || frame.head !== move.previous) {
+    throw new InvalidChannelEvent({ reason: "move does not extend the current head" })
+  }
+  if (move.seat !== 0 && move.seat !== 1) throw new InvalidChannelEvent({ reason: "unknown seat" })
+  const statement = moveMessage(opening, move)
+  const signer = try Addresses.fromHex(opening.seats[move.seat])
+  if (!(try Eip712.verifyTypedData(sig, statement, signer))) {
+    throw new InvalidChannelEvent({ reason: "wrong signer" })
+  }
+  const derived = try propose(rules, frame, move.seat, move.data)
+  if (derived.move.stateHash !== move.stateHash || derived.move.result !== move.result) {
+    throw new InvalidChannelEvent({ reason: "claimed transition differs from Zig WASM replay" })
+  }
+  const head = try HexBytes.fromBytes(try Eip712.hashTypedData(statement))
+  return { turn: move.turn, state: derived.state, result: move.result, head }
+}

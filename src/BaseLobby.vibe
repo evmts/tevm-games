@@ -1,0 +1,38 @@
+import {
+  getBlockByNumber, getChainId, getLogs, parseQuantityHex,
+  type Address, type LogObject
+} from "@tevm/effect"
+
+export interface Deployment {
+  readonly chainId: bigint
+  readonly lobby: Address
+  readonly firstBlock: bigint
+}
+
+export error WrongChain { expected: bigint; actual: bigint }
+export error UnconfirmedLobbyHistory {}
+
+/** Discover lobby events from a single confirmed branch before exposing a new view. */
+export effect function readLobbyEvents(deployment: Deployment) {
+  const actual = try getChainId()
+  if (actual !== deployment.chainId) throw new WrongChain({ expected: deployment.chainId, actual })
+  const anchor = try getBlockByNumber("safe")
+  if (anchor === null) throw new UnconfirmedLobbyHistory()
+  const through = try parseQuantityHex(anchor.number)
+  const events: LogObject[] = []
+  for (let first = deployment.firstBlock; first <= through; first += 2000n) {
+    const last = first + 1999n
+    const page = try getLogs({
+      address: deployment.lobby,
+      fromBlock: first,
+      toBlock: last < through ? last : through
+    })
+    for (const event of page) {
+      if (event.removed) throw new UnconfirmedLobbyHistory()
+      events.push(event)
+    }
+  }
+  const check = try getBlockByNumber(through)
+  if (check?.hash !== anchor.hash) throw new UnconfirmedLobbyHistory()
+  return { block: through, hash: anchor.hash, events }
+}

@@ -1,0 +1,35 @@
+import { Action, Flow } from "@smthrs/flow"
+import { Node, type Planned } from "@smthrs/plan"
+
+// `head` is the terminal stream commitment the operator observed. Every step replays the
+// canonical stream and refuses to act on any other head.
+const payload = { game: Schema.String, matchId: Schema.String, head: Schema.String }
+
+/** Returns the SP1 proof for a ZK match, or "0x" when the match needs none. */
+export const ProveSettlement = Action.make("arcade/ProveSettlement", { payload, success: Schema.String })
+
+/** Returns the settlement transaction hash, or "" when Base already records the settlement. */
+export const BroadcastSettlement = Action.make("arcade/BroadcastSettlement", {
+  payload: { ...payload, proof: Schema.String }, success: Schema.String
+})
+
+/** Returns `txHash` once confirmed Base state records exactly this settlement. */
+export const ConfirmSettlement = Action.make("arcade/ConfirmSettlement", {
+  payload: { ...payload, txHash: Schema.String }, success: Schema.String
+})
+
+export default Flow.make("settle-match", {
+  description: "Prove a finished match if it selected ZK, settle it on Base from the hub account and confirm the recorded result.",
+  // Only the operator process implements these actions. No catalog may offer them to a model.
+  modelInvocable: false,
+  payload, success: Schema.String,
+  body: Node.capture(
+    { prove: ProveSettlement.name, broadcast: BroadcastSettlement.name, confirm: ConfirmSettlement.name, implementationVersion: "1" },
+    input => ProveSettlement.call(input).pipe(
+      Node.bindPlanned(Node.capture({ broadcast: BroadcastSettlement.name },
+        (proof: Planned.Planned<string>) => BroadcastSettlement.call({ ...input, proof }))),
+      Node.bindPlanned(Node.capture({ confirm: ConfirmSettlement.name },
+        (txHash: Planned.Planned<string>) => ConfirmSettlement.call({ ...input, txHash })))
+    )
+  )
+})

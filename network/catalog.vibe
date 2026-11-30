@@ -1,0 +1,44 @@
+import type { Hex } from "@tevm/effect"
+import { NetworkError, type NetworkConfig } from "./config.vibe"
+import { makeCatalog, makeLobbyWatch, readGame, verifyRules } from "./lobby.vibe"
+
+interface Entry { id: Hex; name: string; description: string }
+
+/** Game IDs come from the module pinned by Base. Display names are local catalogue metadata. */
+export function publicGames(config: NetworkConfig) {
+  const watch = makeLobbyWatch(config)
+  const catalog = makeCatalog(config)
+  const hashes = new Map<bigint, Hex>()
+  effect function refresh() {
+    const builtins = try catalog.modules()
+    const view = try watch.refresh()
+    for (const table of view.games.values()) {
+      if (!hashes.has(table.id)) {
+        const record = try readGame(config, table.id, view.block)
+        hashes.set(table.id, record.rulesCodeHash)
+      }
+    }
+    return {view, builtins}
+  }
+  function listing(id: Hex): Entry {
+    return {id, name: "Game " + id.slice(2, 10), description: ""}
+  }
+  effect function list() {
+    const {builtins} = try refresh()
+    const ids = new Set(hashes.values())
+    ids.delete(builtins.lines)
+    ids.delete(builtins.takeaway)
+    return Array.from(ids, listing)
+  }
+  effect function artifact(id: Hex) {
+    const {view} = try refresh()
+    for (const [table, hash] of hashes) {
+      if (hash !== id) continue
+      const record = try readGame(config, table, view.block)
+      const published = verifyRules(config, record, view.block) catch () => null
+      if (published) return {...listing(id), runtime: published.rules.runtime}
+    }
+    throw new NetworkError({code:"publication", message:"No confirmed publication serves this game."})
+  }
+  return {list, artifact}
+}

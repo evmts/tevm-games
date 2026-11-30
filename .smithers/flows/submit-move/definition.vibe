@@ -1,0 +1,10 @@
+import { Action, Flow } from "@smthrs/flow"
+import { Node } from "@smthrs/plan"
+
+const payload = { game: Schema.String, matchId: Schema.String, event: Schema.String }
+export const SubmitMove = Action.make("arcade/SubmitMove", {payload,success:Schema.String})
+export default Flow.make("submit-move", {
+  description:"Verify a signed move against the game module and append it to the game's channel.",
+  payload,success:Schema.String,
+  body:Node.capture({action:SubmitMove.name,implementationVersion:"1"},input=>SubmitMove.call(input))
+})

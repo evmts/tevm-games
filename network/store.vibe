@@ -1,0 +1,145 @@
+import type { Hex } from "@tevm/effect"
+import type { Frame, GameKind, Opening } from "./refs.vibe"
+import type { WireEvent } from "./wire.vibe"
+
+/** Written once, when the hub has verified the opening against Base. */
+export interface StoredMatch {
+  readonly game: GameKind | null
+  readonly opening: Opening
+  /** Rules bytecode. Its Keccak-256 is `opening.rulesHash`. */
+  readonly runtime: Hex
+  /** Turn 0. `frame.head` is the opening hash. */
+  readonly frame: Frame
+}
+
+/** An accepted move with the channel head and game state it produced. */
+export interface StoredEvent extends WireEvent {
+  readonly head: Hex
+  readonly state: Hex
+}
+
+export interface StoredStream {
+  readonly match: StoredMatch
+  readonly events: ReadonlyArray<StoredEvent>
+}
+
+/**
+ * - `appended`: the event extended the stream.
+ * - `duplicate`: this exact event (same head) is already at that turn. Nothing changed.
+ * - `conflict`: the match is unknown, or the event does not extend the current head.
+ */
+export type AppendOutcome = "appended" | "duplicate" | "conflict"
+
+export error StoreFailure { message: string }
+
+/**
+ * The hub's only persistence. Three operations, each atomic on its own:
+ *
+ * - `create` writes a match if it is absent and never overwrites one.
+ * - `load` returns the match and its full ordered stream, or `null`.
+ * - `append` stores `event` at `event.turn` only if `event.previous` is the head of
+ *   turn `event.turn - 1` (the opening hash for turn 1) and that turn is still empty.
+ */
+export service EventStore {
+  create(matchId: string, match: StoredMatch): void!StoreFailure
+  load(matchId: string): (StoredStream | null)!StoreFailure
+  append(matchId: string, event: StoredEvent): AppendOutcome!StoreFailure
+}
+
+// ---------------------------------------------------------------------------
+// Memory. For tests and single-process hubs.
+// ---------------------------------------------------------------------------
+
+export function memoryEventStore(): EventStore.Shape {
+  const rows = new Map<string, { readonly match: StoredMatch; readonly events: StoredEvent[] }>()
+  const place = (matchId: string, event: StoredEvent): AppendOutcome => {
+    const row = rows.get(matchId)
+    if (row === undefined) return "conflict"
+    const taken = row.events[event.turn - 1]
+    if (taken !== undefined) return taken.head === event.head ? "duplicate" : "conflict"
+    const last = row.events[row.events.length - 1]
+    const head = last === undefined ? row.match.frame.head : last.head
+    if (event.turn !== row.events.length + 1 || event.previous !== head) return "conflict"
+    row.events.push(event)
+    return "appended"
+  }
+  return {
+    create: (matchId, match) => sync(() => {
+      if (!rows.has(matchId)) rows.set(matchId, { match, events: [] })
+    }),
+    load: (matchId) => sync(() => {
+      const row = rows.get(matchId)
+      return row === undefined ? null : { match: row.match, events: [...row.events] }
+    }),
+    append: (matchId, event) => sync(() => place(matchId, event))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SQLite. One implementation for Durable Object storage and for node:sqlite.
+// ---------------------------------------------------------------------------
+
+/** Run one statement synchronously and return its rows. See platform.ts for adapters. */
+export type SqlExec = (query: string, params: ReadonlyArray<string | number>) => ReadonlyArray<Readonly<Record<string, unknown>>>
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS matches (
+     id TEXT PRIMARY KEY, head TEXT NOT NULL, record TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS events (
+     match_id TEXT NOT NULL, turn INTEGER NOT NULL, previous TEXT NOT NULL, head TEXT NOT NULL,
+     body TEXT NOT NULL, PRIMARY KEY (match_id, turn))`
+]
+
+// The whole condition lives in one INSERT, so SQLite decides atomically. The primary key
+// allows one event per turn. The WHERE clause allows it only on top of the current head.
+const APPEND = `
+  INSERT INTO events (match_id, turn, previous, head, body)
+  SELECT ?, ?, ?, ?, ?
+  WHERE ? = CASE WHEN ? = 1
+    THEN (SELECT head FROM matches WHERE id = ?)
+    ELSE (SELECT head FROM events WHERE match_id = ? AND turn = ? - 1) END
+  ON CONFLICT (match_id, turn) DO NOTHING
+  RETURNING turn`
+
+export effect function sqlEventStore(exec: SqlExec) {
+  const failed = (operation: string) => (cause: unknown) =>
+    new StoreFailure({ message: `Event store ${operation} failed: ${String(cause)}` })
+  try Effect.try({
+    try: () => { for (const statement of SCHEMA) exec(statement, []) },
+    catch: failed("schema")
+  })
+  const store: EventStore.Shape = {
+    create: (matchId, match) => Effect.try({
+      try: () => {
+        exec("INSERT INTO matches (id, head, record) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
+          [matchId, match.frame.head, JSON.stringify(match)])
+      },
+      catch: failed("create")
+    }),
+    load: (matchId) => Effect.try({
+      try: (): StoredStream | null => {
+        const found = exec("SELECT record FROM matches WHERE id = ?", [matchId])[0]
+        if (found === undefined) return null
+        const rows = exec("SELECT body FROM events WHERE match_id = ? ORDER BY turn", [matchId])
+        return {
+          match: JSON.parse(String(found["record"])) as StoredMatch,
+          events: rows.map((row) => JSON.parse(String(row["body"])) as StoredEvent)
+        }
+      },
+      catch: failed("load")
+    }),
+    append: (matchId, event) => Effect.try({
+      try: (): AppendOutcome => {
+        const inserted = exec(APPEND, [
+          matchId, event.turn, event.previous, event.head, JSON.stringify(event),
+          event.previous, event.turn, matchId, matchId, event.turn
+        ])
+        if (inserted.length > 0) return "appended"
+        const taken = exec("SELECT head FROM events WHERE match_id = ? AND turn = ?", [matchId, event.turn])[0]
+        return taken !== undefined && taken["head"] === event.head ? "duplicate" : "conflict"
+      },
+      catch: failed("append")
+    })
+  }
+  return store
+}

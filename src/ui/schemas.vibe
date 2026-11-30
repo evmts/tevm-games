@@ -1,0 +1,115 @@
+/**
+ * Effect schemas for the Effect UI model, messages and command arguments.
+ * They mirror `src/state/types.ts`. The `Same` checks at the bottom stop the
+ * build if a schema and its plain type drift apart.
+ */
+import type { ArcadeView, Intent } from "../state/types.ts"
+
+schema Game = "lines" | "takeaway"
+const Route = Schema.Literals(["explore", "create", "play"])
+schema Load = "idle" | "loading" | "ready" | "failed"
+
+export const IntentSchema = Schema.Struct({
+  kind: Schema.Literals([
+    "sync",
+    "navigate",
+    "cycle-theme",
+    "recover-seats", "resume-seat", "refund-seat", "withdraw-credit",
+    "refresh-lobbies",
+    "request-create-zk",
+    "request-create",
+    "request-join",
+    "confirm-charge",
+    "retry-charge",
+    "cancel-charge",
+    "start-practice",
+    "restart-practice",
+    "play-move",
+    "leave-table",
+    "load-endpoint",
+    "copy-endpoint",
+    "dismiss-notice"
+  ]),
+  route: Schema.NullOr(Route),
+  game: Schema.NullOr(Game),
+  lobbyId: Schema.NullOr(Schema.String),
+  move: Schema.NullOr(Schema.Number)
+})
+
+schema CatalogSchema {
+  game: Game; name: string; rule: string; phase: Load; cells: ReadonlyArray<number>; total: number
+}
+
+const LobbySchema = Schema.Struct({
+  lobbyId: Schema.String,
+  game: Game,
+  gameName: Schema.String,
+  host: Schema.String,
+  fee: Schema.NullOr(Schema.String)
+})
+
+const ConfirmSchema = Schema.Struct({
+  kind: Schema.Literals(["create-lobby", "join-lobby"]),
+  gameName: Schema.String,
+  phase: Schema.Literals(["quoting", "ready", "pending", "failed"]),
+  fee: Schema.NullOr(Schema.String),
+  txHash: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String)
+})
+
+schema MoveSchema { seq: number; seat: number; label: string; status: "local" | "pending" | "confirmed" }
+
+const TableSchema = Schema.Struct({
+  agentConfig: Schema.NullOr(Schema.String),
+  matchId: Schema.NullOr(Schema.String),
+  mode: Schema.Literals(["practice", "live"]),
+  game: Game,
+  gameName: Schema.String,
+  seat: Schema.NullOr(Schema.Number),
+  phase: Schema.Literals(["loading", "waiting", "playing", "finished", "failed"]),
+  status: Schema.String,
+  cells: Schema.Array(Schema.Number),
+  remaining: Schema.Number,
+  total: Schema.Number,
+  options: Schema.Array(Schema.Number),
+  moves: Schema.Array(MoveSchema),
+  result: Schema.Number,
+  error: Schema.NullOr(Schema.String)
+})
+
+export const ArcadeViewSchema = Schema.Struct({
+  rev: Schema.Number,
+  route: Route,
+  theme: Schema.Literals(["system", "light", "dark"]),
+  walletTables: Schema.Struct({
+    authored: Schema.Array(Schema.Struct({matchId:Schema.String,gameId:Schema.TemplateLiteral(["0x",Schema.String]),seat:Schema.Literals([0,1]),refundable:Schema.Boolean})),
+    seats: Schema.Array(Schema.Struct({matchId:Schema.String,game:Game,seat:Schema.Number,refundable:Schema.Boolean})),
+    phase: Load, credit: Schema.NullOr(Schema.String), pending: Schema.Array(Schema.String)
+  }),
+  authored: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, description: Schema.String })),
+  catalog: Schema.Array(CatalogSchema),
+  lobbies: Schema.Struct({
+    phase: Load,
+    items: Schema.Array(LobbySchema),
+    error: Schema.NullOr(Schema.String)
+  }),
+  confirm: Schema.NullOr(ConfirmSchema),
+  table: Schema.NullOr(TableSchema),
+  endpoint: Schema.Struct({
+    phase: Load,
+    url: Schema.NullOr(Schema.String),
+    copied: Schema.Boolean,
+    error: Schema.NullOr(Schema.String)
+  }),
+  notice: Schema.NullOr(Schema.String)
+})
+
+/** The Effect UI model: the store's view, plus whether a turn is in flight. */
+export const ArcadeModel = Schema.Struct({
+  busy: Schema.Boolean,
+  view: ArcadeViewSchema
+})
+
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
+export const viewMatchesStore: Same<typeof ArcadeViewSchema.Type, ArcadeView> = true
+export const intentMatchesStore: Same<typeof IntentSchema.Type, Intent> = true

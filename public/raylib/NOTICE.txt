@@ -1,0 +1,28 @@
+Third-party software in arcade.mjs and arcade.wasm
+===================================================
+
+These two files are built by scripts/build-renderer.mjs from
+renderer/arcade.zig, raylib and the Emscripten runtime.
+
+raylib 5.5
+----------
+https://github.com/raysan5/raylib
+Copyright (c) 2013-2024 Ramon Santamaria (@raysan5)
+Licensed under the zlib/libpng license. The full text ships next to this
+file as LICENSE-raylib.txt. This build is unmodified raylib source, compiled
+for PLATFORM_WEB with GRAPHICS_API_OPENGL_ES2 and without the raudio module.
+
+raylib bundles single-file libraries in src/external (for example stb_image,
+stb_truetype and stb_rect_pack by Sean Barrett, public domain or MIT; par_shapes
+by Philip Rideout, MIT). Their license texts are in the headers of those
+files in the raylib source tree.
+
+Emscripten
+----------
+https://emscripten.org
+Copyright (c) 2010-2014 Emscripten authors, see AUTHORS file.
+arcade.mjs is the Emscripten JavaScript runtime, including its GLFW 3 port,
+and arcade.wasm links Emscripten's system libraries (musl libc, compiler-rt).
+Emscripten is available under the MIT license and the University of
+Illinois/NCSA Open Source License. musl is Copyright (c) 2005-2020 Rich
+Felker, et al., MIT license.

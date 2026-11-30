@@ -1,0 +1,34 @@
+import type { Hex } from "@tevm/effect"
+import { accept, openChannel, propose, InvalidChannelEvent, type Opening } from "./Channel.vibe"
+import { type Rules } from "./Rules.vibe"
+import { signatureOf } from "../network/wire.vibe"
+import type { SignedEvent, MatchStream } from "../src/port.ts"
+
+export interface ArchivedMatch {
+  readonly matchId: string
+  readonly opening: Opening
+  readonly events: ReadonlyArray<SignedEvent>
+}
+
+// The local device remembers the opening it previously confirmed on Base.
+// Verify each signature again before showing a saved match without a connection.
+export effect function replayArchive(id: string, archive: ArchivedMatch, rules: Rules) {
+  const {opening, events} = archive
+  const parts = id.split(":")
+  if (archive.matchId !== id || parts.length !== 3 || opening.chainId !== 8453 ||
+    parts[0] !== String(opening.chainId) || parts[1] !== opening.lobby ||
+    !Array.isArray(events) || events.length > 16384) {
+    throw new InvalidChannelEvent({reason:"invalid saved channel"})
+  }
+  let frame = try openChannel(opening,rules)
+  for (const event of events) {
+    if (event.seq !== frame.turn || (event.seat !== 0 && event.seat !== 1) ||
+      opening.seats[event.seat] !== event.signer || !/^0x[0-9a-f]{130}$/i.test(event.signature)) {
+      throw new InvalidChannelEvent({reason:"invalid saved move"})
+    }
+    const {move} = try propose(rules,frame,event.seat,event.moveData as Hex)
+    frame = try accept(opening,rules,frame,move,signatureOf(event.signature))
+  }
+  const stream: MatchStream = {matchId:id,opponentSeated:true,events,opening}
+  return stream
+}

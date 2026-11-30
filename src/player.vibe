@@ -1,0 +1,20 @@
+import { AbiCodec, type Hex } from "@tevm/effect"
+import type { Rules } from "../channel/Rules.vibe"
+import { stateAfter } from "../channel/Rules.vibe"
+import type { Seat, StepOutcome } from "./port.ts"
+
+export effect function moduleId(module: Hex) {
+  const codec = try AbiCodec
+  return try codec.keccak256(module)
+}
+
+export effect function play(rules: Rules, state: Hex, seat: Seat, data: Hex) {
+  effect function accepted() {
+    const next = try stateAfter(rules, {state, seat, data})
+    return {ok: true, state: next} as const satisfies StepOutcome
+  }
+  return accepted() catch effect (error) => {
+    if (error.reason !== "revert") throw error
+    return {ok: false, reason: "The game refused this move."} as const satisfies StepOutcome
+  }
+}

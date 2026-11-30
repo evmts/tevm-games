@@ -1,0 +1,10 @@
+import { Action, Flow } from "@smthrs/flow"
+import { Node } from "@smthrs/plan"
+
+const payload = { name: Schema.String, runtime: Schema.String, description: Schema.String }
+export const RegisterGame = Action.make("arcade/RegisterGame", { payload, success: Schema.String })
+export default Flow.make("create-game", {
+  description: "Run the game module's opening position in the pinned interpreter and save the game locally.",
+  payload, success: Schema.String,
+  body: Node.capture({ action: RegisterGame.name, implementationVersion: "1" }, input => RegisterGame.call(input))
+})

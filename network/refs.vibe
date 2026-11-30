@@ -1,0 +1,7 @@
+export * from "../channel/Channel.vibe"
+export * from "../channel/Rules.vibe"
+export * from "../src/BaseLobby.vibe"
+export type {
+  Chargeable, Fee, GameKind, LobbiesPort, LobbySummary, MatchesPort, MatchStream,
+  Quote, Seat, SeatGrant, SignedEvent, Unsubscribe
+} from "../src/port.ts"

@@ -1,0 +1,18 @@
+[package]
+name = "tevm-games-prover"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[workspace]
+
+[[bin]]
+name = "tevm-games-prover"
+path = "src/main.rs"
+
+[dependencies]
+sp1-sdk = { version = "=5.2.2", default-features = false }
+
+[build-dependencies]
+sp1-build = "=5.2.2"
