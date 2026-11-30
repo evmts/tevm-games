@@ -13,7 +13,7 @@ the signatures on every move and commits the terminal state to Base settlement.
               |
               v  raw stdin
    +--------------------------------------------+
-   | guest (riscv32im, SP1 5.2.2)               |
+   | guest (riscv64im, SP1 6.10.0)               |
    |  parse witness                             |
    |  moduleHash  = keccak256(module)           |
    |  state0      = run(module, initial)        |
@@ -38,12 +38,12 @@ the signatures on every move and commits the terminal state to Base settlement.
 | `guest/src/lib.rs` | Witness parser, opening hash, EIP-712 move digest, replay, `verify` |
 | `guest/src/main.rs` | SP1 entrypoint. On a native target: `tevm-games-guest <witness.bin>` replays without SP1 |
 | `guest/crypto.zig` | Keccak-256 and Ethereum `ecrecover` on Zig `std.crypto`, linked as a static library |
-| `guest/build.rs` | Runs `zig build-lib` for riscv32im (guest) or the host |
+| `guest/build.rs` | Runs `zig build-lib` for riscv64im (guest) or the host |
 | `host/src/main.rs` | CLI: `--key`, `--execute`, `--prove` |
 | `witness.mjs` | `encodeWitness`, `decodeWitness`, `decodePublicValues`, and a CLI |
 | `test/witness.test.mjs` | Layout, round trip and rejection tests for the serializer |
 
-Direct dependencies: `sp1-zkvm`, `sp1-sdk`, `sp1-build` at `=5.2.2`, and `tevm-game-runtime`
+Direct dependencies: `sp1-zkvm`, `sp1-sdk` at `=6.10.0`, and `tevm-game-runtime`
 at `../runtime`. Crypto is Zig `std.crypto`; no Rust crypto crate and no SP1 patch crate.
 
 ## What the proof states
@@ -88,8 +88,7 @@ node prover/witness.mjs match.json game.wasm witness.bin
 
 ## Run
 
-Needs `zig` on `PATH` (or `ZIG=/path/to/zig`), the Succinct toolchain (`sp1up`), and
-`../runtime`.
+The CPU host uses the released `guest/tevm-games.elf`. Building the host requires Rust, Cargo and the Protocol Buffers compiler (`protoc`). The SP1 6.10.0 guest toolchain and Zig 0.16 are needed when rebuilding the guest from source.
 
 ```sh
 cd prover/host
@@ -104,13 +103,13 @@ cargo run --release -- --prove   --witness ../../witness.bin --out ../../proof
 | `--execute` | Claim fields, the 160 public bytes, cycle count. No proof |
 | `--prove` | `proof.bin` (the `proof` argument of `GameLobby.settle`), `public.bin`, `vkey.txt`, `settlement.json`, `proof.sp1` |
 
-The CPU prover executes the guest, produces Groth16, verifies the proof locally and checks that its public values match. The final wrap uses the official Succinct gnark container. Set `SP1_GROTH16_CIRCUIT_PATH` to a directory containing the extracted `v5.0.0` Groth16 parameters from Succinct's SP1 circuits distribution. This build uses the CPU and requires a working Docker-compatible command named `docker`.
+The CPU prover executes the guest, produces Groth16, verifies the proof locally and checks that its public values match. The final wrap uses the official Succinct gnark container and requires a Docker-compatible command named `docker`. The SDK downloads and caches its v6.1.0 circuit parameters on first use. Set `SP1_GROTH16_CIRCUIT_PATH` to select the cache directory.
 
 The arcade's `match/prove` flow calls this binary locally. Set `TEVM_GAMES_PROVER` to its absolute path, or place `tevm-games-prover` on the agent's path. The flow checks the returned public values against its own replay before returning the proof for an on-chain settlement.
 
 ## Reproduce
 
-From the repository root, with Zig 0.16, the SP1 5.2.2 toolchain and the Rust host toolchain installed:
+From the repository root, with Zig 0.16, the SP1 6.10.0 toolchain and the Rust host toolchain installed:
 
 ```sh
 zig test prover/guest/crypto.zig
@@ -122,7 +121,7 @@ cargo run --locked --release --manifest-path prover/host/Cargo.toml -- \
 cmp /tmp/tevm-proof-vector/expected.bin /tmp/tevm-proof-vector/executed/public.bin
 ```
 
-The fixture compiles a one-piece Takeaway game from Zig, signs its terminal move using the VibeLang client and checks all five ABI words from SP1 independently. This fixture executed in 10,010,057 guest instructions. Keep the guest release profile's full LTO disabled so the SP1 toolchain can lower atomic operations for its single RISC-V hart. For a prebuilt guest, point `TEVM_GAMES_GUEST_ELF` at the audited ELF when building the host. Deploy the matching program verification key with the Base verifier.
+The fixture compiles a one-piece Takeaway game from Zig, signs its terminal move using the VibeLang client and checks all five ABI words from SP1 independently. Keep the guest release profile's full LTO disabled so the SP1 toolchain can lower atomic operations for its single RISC-V hart. For a guest upgrade, run `cargo prove build --locked` inside `prover/guest`. Set `TEVM_GAMES_GUEST_ELF` to the candidate ELF when building the host, generate and verify a real proof, then release that same ELF and program key together.
 
 Run `bun run test:proof` from the repository root to replay the committed signed fixture and verify its Groth16 proof against the settlement contracts. To verify freshly generated output using independently derived public values, run:
 
@@ -130,4 +129,6 @@ Run `bun run test:proof` from the repository root to replay the committed signed
 bun run test:proof /path/to/proof /tmp/tevm-proof-vector/expected.bin
 ```
 
-Foundry deploys the [pinned Succinct verifier](../contracts/proof-test/sp1/README.md) and the arcade settlement contracts in a local EVM with Base's chain ID. It opens both seats, checks the original proof, rejects changed claims and records payment of both fees to the hub.
+Foundry opens both seats in a local EVM with Base's chain ID, checks the proof, rejects changed claims, and verifies that the designated payout recipient receives both fees. See the [pinned Succinct verifier](../contracts/proof-test/sp1/README.md).
+
+To check production routing, set `ARCADE_TEST_BASE_RPC=https://mainnet.base.org` when running `bun run test:proof`. It confirms the active v6.1.0 circuit and calls `verifyProof` on the canonical Base gateway at a safe block. Foundry then exercises escrow, settlement and withdrawal on a local fork of that block. The gateway address is listed in [Succinct’s deployment documentation](https://docs.succinct.xyz/docs/sp1/verification/contract-addresses).

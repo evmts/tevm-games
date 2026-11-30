@@ -1,6 +1,6 @@
 //! Keccak-256 and Ethereum secp256k1 recovery for the settlement guest.
 //! Zig std.crypto only. Built by ../guest/build.rs as a static library for
-//! riscv32im (SP1 guest) and for the native target (host tests, native replay).
+//! riscv64im (SP1 guest) and for the native target (host tests, native replay).
 const std = @import("std");
 
 const Secp = std.crypto.ecc.Secp256k1;

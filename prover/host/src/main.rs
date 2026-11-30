@@ -10,10 +10,15 @@
 
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
-use sp1_sdk::{include_elf, HashableKey, Prover, ProverClient, SP1Stdin};
+use sp1_sdk::{
+    blocking::{ProveRequest, Prover, ProverClient},
+    include_elf, Elf, HashableKey, ProvingKey, SP1Stdin,
+};
 
-const ELF: &[u8] = include_elf!("tevm-games-guest");
+const ELF: Elf = include_elf!("tevm-games-guest");
 const PUBLIC_VALUES_LEN: usize = 160;
+/// First four bytes of an SP1 v6.1 Groth16 proof. The on-chain verifier routes on this selector.
+const GROTH16_SELECTOR: [u8; 4] = [0x43, 0x88, 0xa2, 0x1c];
 
 const USAGE: &str = "usage:
   tevm-games-prover --key
@@ -123,13 +128,13 @@ fn run() -> Result<(), String> {
         }
     }
     if env::var_os("RUST_LOG").is_some() {
-        sp1_sdk::setup_logger();
+        sp1_sdk::utils::setup_logger();
     }
     let client = ProverClient::builder().cpu().build();
 
     if let Action::Key = args.action {
-        let (_, vk) = client.setup(ELF);
-        println!("{}", vk.bytes32());
+        let pk = client.setup(ELF).map_err(|e| format!("guest setup failed: {e}"))?;
+        println!("{}", pk.verifying_key().bytes32());
         return Ok(());
     }
 
@@ -147,7 +152,7 @@ fn run() -> Result<(), String> {
         Action::Key => unreachable!(),
         Action::Execute => {
             let (public, report) =
-                client.execute(ELF, &stdin).run().map_err(|e| format!("guest rejected the witness: {e}"))?;
+                client.execute(ELF, stdin).run().map_err(|e| format!("guest rejected the witness: {e}"))?;
             let bytes = public.to_vec();
             let claim = claim_of(&bytes)?;
             print_claim(&claim);
@@ -162,18 +167,21 @@ fn run() -> Result<(), String> {
 
             // Fail fast, and for free, on a witness the guest rejects.
             eprintln!("Replaying signed game in SP1");
-            let (expected, _) =
-                client.execute(ELF, &stdin).run().map_err(|e| format!("guest rejected the witness: {e}"))?;
+            let (expected, _) = client
+                .execute(ELF, stdin.clone())
+                .run()
+                .map_err(|e| format!("guest rejected the witness: {e}"))?;
             let expected = expected.to_vec();
             claim_of(&expected)?;
 
             eprintln!("Preparing guest verification key");
-            let (pk, vk) = client.setup(ELF);
+            let pk = client.setup(ELF).map_err(|e| format!("guest setup failed: {e}"))?;
+            let vk = pk.verifying_key();
             eprintln!("Generating Groth16 proof");
             let proof =
-                client.prove(&pk, &stdin).groth16().run().map_err(|e| format!("proving failed: {e}"))?;
+                client.prove(&pk, stdin).groth16().run().map_err(|e| format!("proving failed: {e}"))?;
             eprintln!("Verifying Groth16 proof");
-            client.verify(&proof, &vk).map_err(|e| format!("proof does not verify: {e}"))?;
+            client.verify(&proof, vk, None).map_err(|e| format!("proof does not verify: {e}"))?;
 
             let public = proof.public_values.to_vec();
             if public != expected {
@@ -181,6 +189,13 @@ fn run() -> Result<(), String> {
             }
             let claim = claim_of(&public)?;
             let proof_bytes = proof.bytes();
+            if proof_bytes.len() <= GROTH16_SELECTOR.len() || proof_bytes[..4] != GROTH16_SELECTOR {
+                return Err(format!(
+                    "proof selector is {}, expected {} (SP1 v6.1 Groth16)",
+                    hex(&proof_bytes[..proof_bytes.len().min(4)]),
+                    hex(&GROTH16_SELECTOR),
+                ));
+            }
             let vkey = vk.bytes32();
 
             write(&dir, "proof.bin", &proof_bytes)?;

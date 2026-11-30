@@ -1,0 +1,49 @@
+import {
+  AbiCodec, getBlockByNumber, getChainId, getCode, readContract, tevmCall,
+  type Address, type Hex
+} from "@tevm/effect"
+import { hexField } from "../../network/lobby.vibe"
+
+error GatewayError { message: string }
+
+export const GROTH16_GATEWAY = "0x397A5f7f3dBd538f23DE225B51f532c34448dA9B"
+const CIRCUIT_HASH = "0x4388a21c687fdd5f218d7e3d13190cac4c5355818d3605fd5fb811df468ee696"
+const gatewayAbi = [
+  {
+    type: "function", name: "routes", stateMutability: "view",
+    inputs: [{ name: "selector", type: "bytes4" }],
+    outputs: [{ name: "verifier", type: "address" }, { name: "frozen", type: "bool" }]
+  },
+  {
+    type: "function", name: "verifyProof", stateMutability: "view",
+    inputs: [{ name: "programVKey", type: "bytes32" }, { name: "publicValues", type: "bytes" }, { name: "proofBytes", type: "bytes" }],
+    outputs: []
+  },
+  {
+    type: "function", name: "VERIFIER_HASH", stateMutability: "pure",
+    inputs: [], outputs: [{ name: "", type: "bytes32" }]
+  }
+] as const
+
+export effect function verifyBaseGateway(program: Hex, publicValues: Hex, proof: Hex) {
+  if ((try getChainId()) !== 8453n) throw new GatewayError({ message: "The gateway test requires Base mainnet" })
+  const block = try getBlockByNumber("safe")
+  if (!block?.number || !block.hash) throw new GatewayError({ message: "No safe Base block available" })
+
+  const blockTag = block.number
+  const [verifier, frozen] = try readContract<readonly [Address, boolean]>({
+    address: GROTH16_GATEWAY, abi: gatewayAbi, functionName: "routes", args: [CIRCUIT_HASH.slice(0, 10)], blockTag
+  })
+  if (frozen || (try getCode(verifier, blockTag)) === "0x") {
+    throw new GatewayError({ message: "The SP1 v6.1 route is unavailable" })
+  }
+  const circuit = try readContract({ address: verifier, abi: gatewayAbi, functionName: "VERIFIER_HASH", blockTag })
+  if ((try hexField({ circuit }, "circuit")) !== CIRCUIT_HASH) {
+    throw new GatewayError({ message: "Unexpected Groth16 verification circuit" })
+  }
+  const codec = try AbiCodec
+  const data = try codec.encodeFunctionData(gatewayAbi, "verifyProof", [program, publicValues, proof])
+  const response = try tevmCall({ to: GROTH16_GATEWAY, data, blockTag })
+  if (response.rawData !== "0x") throw new GatewayError({ message: "Unexpected Groth16 gateway result" })
+  return { number: blockTag, hash: block.hash, verifier }
+}

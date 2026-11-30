@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 build = "build.rs"
 
-# Detached root: the guest is built for riscv32im by sp1-build with its own lockfile.
+# Detached root: the guest is built for riscv64im by sp1-build with its own lockfile.
 [workspace]
 
 [lib]
@@ -17,7 +17,7 @@ name = "tevm-games-guest"
 path = "src/main.rs"
 
 [dependencies]
-sp1-zkvm = "=5.2.2"
+sp1-zkvm = "=6.10.0"
 tevm-game-runtime = { path = "../../runtime" }
 
 [profile.release]

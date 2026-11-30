@@ -31,9 +31,9 @@ fn main() {
         .arg(out.join("zig-cache"))
         .arg(format!("-femit-bin={}", lib.display()));
 
-    if arch == "riscv32" {
-        // SP1 executes rv32im with the ilp32 soft-float ABI.
-        cmd.args(["-target", "riscv32-freestanding-none", "-mcpu", "generic_rv32+m"]);
+    if arch == "riscv64" {
+        // SP1 executes rv64im with the lp64 soft-float ABI.
+        cmd.args(["-target", "riscv64-freestanding-none", "-mcpu", "generic_rv64+m"]);
     } else if target == host {
         cmd.arg("-fPIC");
     } else {
