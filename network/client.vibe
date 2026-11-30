@@ -10,8 +10,8 @@ import {
   type NetworkConfig, type ProofMode
 } from "./config.vibe"
 import {
-  chainLayer, makeCatalog, makeLobbyWatch, readAddress, readCredit, readFee, readGame, uintField,
-  verifyOpening, verifyPublication, verifyRules, ZERO_ADDRESS,
+  chainLayer, makeCatalog, makeLobbyWatch, zkAvailable, readCredit, readFee, readGame, uintField,
+  verifyOpening, verifyPublication, verifyRules,
   type Builtins, type Catalog, type OpenedMatch, type Platform
 } from "./lobby.vibe"
 import {
@@ -86,7 +86,7 @@ export function makeClient(
   // ------------------------------------------------------------- proofs
 
   effect function proofs() {
-    const zk = (try readAddress(config, "zkVerifier")) !== ZERO_ADDRESS
+    const zk = try zkAvailable(config)
     const options: ReadonlyArray<ProofOption> = [
       { proof: Proof.TrustMeBro, name: "TrustMeBro", fee: feeOf(try readFee(config, Proof.TrustMeBro)), available: true },
       { proof: Proof.Zk, name: "Zk", fee: feeOf(try readFee(config, Proof.Zk)), available: zk }
@@ -99,7 +99,7 @@ export function makeClient(
     if (value !== Proof.TrustMeBro && value !== Proof.Zk) {
       throw fail("proof", `Unknown proof option ${value}. Use 0 (TrustMeBro) or 1 (Zk).`)
     }
-    if (value === Proof.Zk && (try readAddress(config, "zkVerifier")) === ZERO_ADDRESS) {
+    if (value === Proof.Zk && !(try zkAvailable(config))) {
       throw fail("proof", "This lobby has no Zk verifier. Use TrustMeBro.")
     }
     proof = value
@@ -121,7 +121,7 @@ export function makeClient(
       if (config.rules[action.game] === undefined) throw fail("quote", `Unknown game "${action.game}".`)
       // Verifies that the configured publications serve modules that boot.
       try catalog.modules()
-      if (requestedProof === Proof.Zk && (try readAddress(config, "zkVerifier")) === ZERO_ADDRESS) {
+      if (requestedProof === Proof.Zk && !(try zkAvailable(config))) {
         throw fail("proof", "This lobby has no Zk verifier. Use TrustMeBro.")
       }
       return remember({ kind: "create", subject: action.game, proof: requestedProof, fee: try readFee(config, requestedProof) })

@@ -52,12 +52,13 @@ contract Groth16SettlementTest {
 
     address private constant RULES = 0x3333333333333333333333333333333333333333;
     address private constant ADAPTER = 0x5555555555555555555555555555555555555555;
+    address private constant PAYOUT = 0x6666666666666666666666666666666666666666;
     address private constant HUB = 0x4444444444444444444444444444444444444444;
     address private constant FIRST = 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf;
     address private constant SECOND = 0x2222222222222222222222222222222222222222;
     GameLobby private constant lobby = GameLobby(0x1111111111111111111111111111111111111111);
 
-    function testSettlesSignedTakeawayAndPaysTheHub() external {
+    function testSettlesSignedTakeawayAndPaysTheRecipient() external {
         vm.chainId(8453);
         vm.warp(100);
         Claim memory c = abi.decode(vm.envBytes("ARCADE_TEST_GROTH16_PUBLIC"), (Claim));
@@ -65,7 +66,7 @@ contract Groth16SettlementTest {
         vm.cloneAccount(address(new Sp1SettlementVerifier(
             address(new SP1Verifier()), vm.envBytes32("ARCADE_TEST_GROTH16_VKEY")
         )), ADAPTER);
-        vm.cloneAccount(address(new GameLobby(GameLobby.Config(HUB, ADAPTER, 1, 10, 600, 3600))), address(lobby));
+        vm.cloneAccount(address(new GameLobby(GameLobby.Config(HUB, PAYOUT, ADAPTER, 1, 10, 600, 3600))), address(lobby));
         vm.deal(FIRST, 10);
         vm.deal(SECOND, 10);
         vm.prank(FIRST);
@@ -83,9 +84,9 @@ contract Groth16SettlementTest {
         vm.prank(HUB);
         lobby.settle(matchId, claim, hex"0001", proof);
         require(lobby.getGame(matchId).status == GameLobby.Status.Settled, "unsettled");
-        require(lobby.escrowed() == 0 && lobby.credits(HUB) == 20, "fee mismatch");
+        require(lobby.escrowed() == 0 && lobby.credits(PAYOUT) == 20 && lobby.credits(HUB) == 0, "fee mismatch");
         vm.prank(HUB);
-        lobby.withdraw();
-        require(HUB.balance == 20 && lobby.credits(HUB) == 0, "unpaid");
+        lobby.withdrawServiceFees();
+        require(PAYOUT.balance == 20 && lobby.credits(PAYOUT) == 0, "unpaid");
     }
 }

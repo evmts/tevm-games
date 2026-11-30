@@ -1,0 +1,203 @@
+import {
+  AbiCodec, ethCall, estimateGas, getAccounts, getBlockByNumber, getBlockNumber, getChainId, getCode, getTransactionByHash,
+  getTransactionCount, readContract, sendTransaction, waitForTransactionReceipt, utf8ToHex,
+  type Abi, type Address, type Hex, type TransactionObject
+} from "@tevm/effect"
+import { Address as Addresses } from "voltaire-effect/primitives"
+import deployment from "../generated/deployment.json" with {type:"json"}
+import adapterAbi from "../generated/sp1-adapter.json" with {type:"json"}
+import games from "../generated/games.json" with {type:"json"}
+import { stateAfter } from "../channel/Rules.vibe"
+import { confirmReceipt } from "./finality.vibe"
+import { publishGame } from "./agent.vibe"
+import { LOBBY_ABI, OPENING_TYPE } from "./abi.ts"
+import { ZERO_ADDRESS, verifyPublication } from "./lobby.vibe"
+import type { NetworkConfig } from "./config.vibe"
+
+export const BASE_GATEWAY = "0x397a5f7f3dbd538f23de225b51f532c34448da9b"
+const gatewayAbi: Abi = [
+  {type:"function",name:"routes",stateMutability:"view",inputs:[{name:"selector",type:"bytes4"}],outputs:[{name:"verifier",type:"address"},{name:"frozen",type:"bool"}]},
+  {type:"function",name:"verifyProof",stateMutability:"view",inputs:[{name:"programVKey",type:"bytes32"},{name:"publicValues",type:"bytes"},{name:"proofBytes",type:"bytes"}],outputs:[]}
+]
+export error DeployError { message: string }
+export type Settings = {
+  deployer: Address; hub: Address; recipient: Address; trustFee: string; zkFee: string
+  joinWindow: string; settleWindow: string; zk: boolean; rpc: string
+}
+export type Fixture = { proof:Hex; publicValues:Hex; vkey:Hex }
+export type Step = { name: string; nonce: string; address:Address; data:Hex; dataHash:Hex }
+export type BasePlan = { settings:Settings; startBlock:number; steps:Step[] }
+
+effect function integer(value:string | number) {
+  return try Effect.try({try:() => BigInt(value),catch:() => new DeployError({message:"Invalid integer in a chain response or plan."})})
+}
+
+export effect function base() {
+  if ((try getChainId()) !== 8453n) throw new DeployError({message:"Expected Base mainnet chain ID 8453."})
+}
+
+// The network can freeze a verifier after deployment. Always use the live gateway, including
+// the positive proof call, immediately before a paid ZK deployment.
+export effect function checkGateway(fixture:Fixture) {
+  try base()
+  const block = try getBlockByNumber("safe")
+  if (!block) throw new DeployError({message:"Base has no safe head."})
+  const height = (try integer(block.number))
+  const selector = fixture.proof.slice(0,10)
+  if ((try getCode(BASE_GATEWAY,height)) === "0x") throw new DeployError({message:"The canonical Base Groth16 gateway has no code."})
+  const route = try readContract({address:BASE_GATEWAY, abi:gatewayAbi, functionName:"routes",args:[selector],blockTag:height})
+  const fields = route as {verifier?:string;frozen?:boolean}
+  const verifier = String(Array.isArray(route) ? route[0] : fields.verifier).toLowerCase() as Address
+  const frozen = Array.isArray(route) ? route[1] : fields.frozen
+  if (frozen === true) throw new DeployError({message:"Canonical Base Groth16 route " + selector + " to " + verifier + " is frozen at safe block " + height.toString() + "."})
+  if (frozen !== false || !/^0x[0-9a-f]{40}$/.test(verifier) || verifier === ZERO_ADDRESS) {
+    throw new DeployError({message:"Base Groth16 route " + selector + " is absent or frozen at safe block " + height.toString() + "."})
+  }
+  if ((try getCode(verifier,height)) === "0x") throw new DeployError({message:"The routed SP1 verifier has no code."})
+  const codec = try AbiCodec
+  const data = try codec.encodeFunctionData(gatewayAbi,"verifyProof",[fixture.vkey,fixture.publicValues,fixture.proof])
+  const output = try ethCall({to:BASE_GATEWAY,data},height)
+  if (output !== "0x") throw new DeployError({message:"Unexpected Groth16 verifier return data."})
+  // A codeless or permissive fallback cannot pass as a working verifier.
+  const last = fixture.publicValues.endsWith("00") ? "01" : "00"
+  const negative = try codec.encodeFunctionData(gatewayAbi,"verifyProof",[fixture.vkey,fixture.publicValues.slice(0,-2)+last,fixture.proof])
+  const rejected = try ethCall({to:BASE_GATEWAY,data:negative},height).pipe(
+    Effect.map(() => false),
+    Effect.catch(error => error._tag === "TransportError" && /revert/i.test(error.message) && error.code !== undefined
+      ? Effect.succeed(true)
+      : Effect.fail(new DeployError({message:"Unable to confirm the gateway reverted on a changed claim."})))
+  )
+  if (!rejected) throw new DeployError({message:"The gateway accepted a changed claim."})
+  return {gateway:BASE_GATEWAY, selector, verifier, safeBlock:Number(height),blockHash:block.hash}
+}
+
+export effect function bounds() {
+  return {startBlock:Number(try getBlockNumber())}
+}
+
+export effect function makePlan(settings:Settings, fixture:Fixture, nonce:bigint, startBlock:number) {
+  try base()
+  const {deployer,hub,recipient} = settings
+  if (new Set([deployer,hub,recipient]).size !== 3) throw new DeployError({message:"Deployer, hub, and payment recipient must be distinct."})
+  const codec = try AbiCodec
+  const steps:Step[] = []
+  effect function step(name:string, data:Hex) {
+    const n = nonce + (try integer(steps.length))
+    const addr = try Addresses.calculateCreateAddress(deployer,n)
+    const address = Addresses.toHex(addr).toLowerCase() as Address
+    const item = {name,nonce:n.toString(),address,data,dataHash:try codec.keccak256(data)}
+    steps.push(item)
+    return address
+  }
+  for (const name of ["lines","takeaway"] as const) {
+    const runtime = games[name].runtime as Hex
+    const initial = try stateAfter({runtime})
+    const publication = try publishGame(runtime,initial)
+    try step(name,publication.data)
+  }
+  const adapter = settings.zk ? try step("verifier",try codec.encodeDeployData(adapterAbi,deployment.GatewaySettlementVerifier as Hex,[BASE_GATEWAY,fixture.vkey,fixture.proof.slice(0,10)])) : ZERO_ADDRESS
+  try step("lobby",try codec.encodeDeployData(LOBBY_ABI,deployment.GameLobby as Hex,[[hub,recipient,adapter,(try integer(settings.trustFee)),(try integer(settings.zkFee)),(try integer(settings.joinWindow)),(try integer(settings.settleWindow))]]))
+  return {settings,startBlock,steps}
+}
+
+export effect function signerAccount(account:Address) {
+  try base()
+  const accounts = try getAccounts()
+  if (!accounts.some(a => a.toLowerCase() === account)) throw new DeployError({message:"The deploying RPC does not hold the planned deployer."})
+}
+
+export effect function deploymentGas(account:Address, step:Step) {
+  const estimate = try estimateGas({from:account,value:0n,data:step.data})
+  return (estimate * 12n + 9n) / 10n
+}
+
+export effect function broadcast(account:Address, step:Step, gas:bigint) {
+  try signerAccount(account)
+  return try sendTransaction({from:account,nonce:(try integer(step.nonce)),value:0n,data:step.data,gas})
+}
+
+export effect function nextNonce(account:Address) {
+  const latest = try getTransactionCount(account,"latest")
+  const pending = try getTransactionCount(account,"pending")
+  if (latest !== pending) throw new DeployError({message:"Wait for the deployer's pending transaction before planning."})
+  return latest
+}
+
+effect function checkTx(tx:TransactionObject | null, sender:Address, step:Step) {
+  return tx !== null && tx.from.toLowerCase() === sender && (try integer(tx.nonce)) === (try integer(step.nonce)) &&
+    tx.to == null && tx.input.toLowerCase() === step.data && (try integer(tx.value)) === 0n
+}
+
+// Recover even if the signer broadcast the transaction but disconnected before returning its hash.
+export effect function recover(sender:Address, step:Step, startBlock:number) {
+  const latest = try getTransactionCount(sender,"latest")
+  const pending = try getTransactionCount(sender,"pending")
+  const nonce = (try integer(step.nonce))
+  if (latest <= nonce) {
+    if (pending > nonce) throw new DeployError({message:"The planned nonce is pending. Resume after it is mined."})
+    if (pending !== nonce) throw new DeployError({message:"Deployment nonce gap. Check the recorded deployment plan."})
+    return null
+  }
+  // Account nonces increase monotonically. Find the block which consumed this nonce in O(log n).
+  let low = (try integer(startBlock))
+  let high = try getBlockNumber()
+  while (low < high) {
+    const mid = (low + high) / 2n
+    if ((try getTransactionCount(sender,mid)) > nonce) high = mid
+    else low = mid + 1n
+  }
+  const block = try getBlockByNumber(low,true)
+  for (const candidate of block?.transactions ?? []) {
+    if (typeof candidate !== "string" && (try checkTx(candidate,sender,step))) return candidate.hash
+  }
+  throw new DeployError({message:"The planned nonce was consumed by another transaction."})
+}
+
+export effect function confirmed(hash:Hex,sender:Address,step:Step) {
+  const receipt = try waitForTransactionReceipt(hash)
+  const tx = try getTransactionByHash(hash)
+  if (!(try checkTx(tx,sender,step)) || receipt.contractAddress?.toLowerCase() !== step.address) {
+    throw new DeployError({message:"Receipt differs from the planned sender, nonce, initcode or CREATE address."})
+  }
+  try confirmReceipt(receipt)
+  if ((try getCode(step.address,(try integer(receipt.blockNumber)))) === "0x") throw new DeployError({message:"Deployment produced no contract code."})
+  return Number((try integer(receipt.blockNumber)))
+}
+
+export effect function audit(plan:BasePlan,fixture:Fixture,firstBlock:number) {
+  const {settings,steps} = plan
+  const lobby = steps[steps.length-1]!.address
+  const config:NetworkConfig = {rpc:settings.rpc,lobby,firstBlock:try integer(firstBlock),rules:{lines:steps[0]!.address,takeaway:steps[1]!.address}}
+  const safe = try getBlockByNumber("safe")
+  if (!safe || (try integer(safe.number)) < (try integer(firstBlock))) throw new DeployError({message:"Deployment has not reached Base's safe head."})
+  const height = (try integer(safe.number))
+  const codec = try AbiCodec
+  const publications: Record<string,{moduleHash:Hex;initialStateHash:Hex}> = {}
+  for (const name of ["lines","takeaway"] as const) {
+    const game = try verifyPublication(config,config.rules[name],height)
+    if (game.moduleHash !== (try codec.keccak256(games[name].runtime as Hex))) throw new DeployError({message:"Published game differs from the shipped WASM."})
+    publications[name] = {moduleHash:game.moduleHash,initialStateHash:game.initialStateHash}
+  }
+  const adapter = settings.zk ? steps[2]!.address : ZERO_ADDRESS
+  const expected:Record<string,string> = {hub:settings.hub,payoutRecipient:settings.recipient,zkVerifier:adapter,deployChainId:"8453",
+    joinWindow:settings.joinWindow,settleWindow:settings.settleWindow, OPENING_TYPEHASH:try codec.keccak256(utf8ToHex(OPENING_TYPE))}
+  for (const name of Object.keys(expected)) {
+    const value = try readContract({address:lobby,abi:LOBBY_ABI,functionName:name,args:[],blockTag:height})
+    const actual = value instanceof Uint8Array ? "0x"+Array.from(value,b=>b.toString(16).padStart(2,"0")).join("") : String(value).toLowerCase()
+    if (actual !== expected[name]) throw new DeployError({message:"Wrong deployed lobby setting: " + name})
+  }
+  for (const mode of [0,1]) {
+    const fee = try readContract({address:lobby,abi:LOBBY_ABI,functionName:"quote",args:[mode],blockTag:height})
+    if (String(fee) !== (mode === 0 ? settings.trustFee : settings.zkFee)) throw new DeployError({message:"Wrong on-chain quote."})
+  }
+  if (settings.zk) {
+    const gateway = try readContract({address:adapter,abi:adapterAbi,functionName:"sp1Verifier",args:[],blockTag:height})
+    const key = try readContract({address:adapter,abi:adapterAbi,functionName:"programVKey",args:[],blockTag:height})
+    const keyHex = key instanceof Uint8Array ? "0x"+Array.from(key,b=>b.toString(16).padStart(2,"0")).join("") : String(key).toLowerCase()
+    const route = try readContract({address:adapter,abi:adapterAbi,functionName:"selector",args:[],blockTag:height})
+    const selector = route instanceof Uint8Array ? "0x"+Array.from(route,b=>b.toString(16).padStart(2,"0")).join("") : String(route).toLowerCase()
+    if (String(gateway).toLowerCase() !== BASE_GATEWAY || keyHex !== fixture.vkey || selector !== fixture.proof.slice(0,10)) throw new DeployError({message:"Wrong gateway, selector or guest key on the adapter."})
+    try checkGateway(fixture)
+  }
+  return {config,publications,safeBlock:Number(height),openingTypeHash:expected["OPENING_TYPEHASH"]}
+}

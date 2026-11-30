@@ -12,9 +12,9 @@ import {IWasmGame} from "./WasmGame.sol";
 /// is never consulted.
 ///
 /// Money: each seat escrows exactly the per-seat service fee quoted for the game's mode. There
-/// are no stakes and no payouts to winners. A settled game credits both fees to the hub. An
+/// are no stakes and no payouts to winners. A settled game credits both fees to the immutable payout recipient. An
 /// unfilled or expired game credits each fee back to the seat that paid it. All ETH leaves
-/// through `withdraw()` (pull). Fees, hub, verifier, and windows are immutable.
+/// through pull withdrawals. Fees, hub, verifier, and windows are immutable.
 ///
 /// Consensus: the lobby never sees moves. A settlement claims (event stream commitment, event
 /// count, final state hash, result) and is bound to the game's opening hash, which binds chain,
@@ -43,6 +43,7 @@ contract GameLobby {
 
     struct Config {
         address hub;
+        address payoutRecipient;
         address zkVerifier;
         uint256 feeTrustMeBro;
         uint256 feeZk;
@@ -139,6 +140,7 @@ contract GameLobby {
 
     uint256 public immutable deployChainId;
     address public immutable hub;
+    address public immutable payoutRecipient;
     address public immutable zkVerifier;
     uint256 public immutable feeTrustMeBro;
     uint256 public immutable feeZk;
@@ -163,7 +165,8 @@ contract GameLobby {
 
     constructor(Config memory c) {
         if (block.chainid != BASE_MAINNET && block.chainid != BASE_SEPOLIA) revert NotBase();
-        if (c.hub == address(0)) revert BadConfig();
+        if (c.hub == address(0) || c.payoutRecipient == address(0)) revert BadConfig();
+        if (c.hub == c.payoutRecipient || c.hub == msg.sender || c.payoutRecipient == msg.sender) revert BadConfig();
         if (c.joinWindow == 0 || c.settleWindow == 0) revert BadConfig();
         if (c.feeZk <= c.feeTrustMeBro) revert BadConfig();
         // A zero verifier disables Zk mode. A non-zero one must be a contract.
@@ -171,6 +174,7 @@ contract GameLobby {
 
         deployChainId = block.chainid;
         hub = c.hub;
+        payoutRecipient = c.payoutRecipient;
         zkVerifier = c.zkVerifier;
         feeTrustMeBro = c.feeTrustMeBro;
         feeZk = c.feeZk;
@@ -236,6 +240,7 @@ contract GameLobby {
     function join(uint256 id) external payable onBase {
         Game storage g = _games[id];
         if (g.status != Status.Open) revert NotOpen();
+        if (g.mode == Mode.Zk) _verifierFor(g.mode);
         if (block.timestamp > g.joinDeadline) revert JoinWindowClosed();
         if (msg.value != g.feePerSeat) revert WrongFee();
         uint256 seat = g.seats[0] == address(0) ? 0 : 1;
@@ -297,16 +302,25 @@ contract GameLobby {
 
     /// @notice Sends the caller's whole credit to the caller.
     function withdraw() external {
+        _withdrawTo(msg.sender);
+    }
+
+    /// @notice Anyone may release fees to the immutable payout recipient.
+    function withdrawServiceFees() external {
+        _withdrawTo(payoutRecipient);
+    }
+
+    function _withdrawTo(address recipient) private {
         if (_lock != 1) revert Reentrancy();
         _lock = 2;
-        uint256 amount = credits[msg.sender];
+        uint256 amount = credits[recipient];
         if (amount == 0) revert NothingToWithdraw();
-        credits[msg.sender] = 0;
+        credits[recipient] = 0;
         totalCredits -= amount;
-        (bool ok,) = msg.sender.call{value: amount}("");
+        (bool ok,) = recipient.call{value: amount}("");
         if (!ok) revert TransferFailed();
         _lock = 1;
-        emit Withdrawn(msg.sender, amount);
+        emit Withdrawn(recipient, amount);
     }
 
     // -------------------------------------------------------------- internal
@@ -396,7 +410,7 @@ contract GameLobby {
             settlementDigest: digest
         });
         escrowed -= total;
-        _credit(hub, total);
+        _credit(payoutRecipient, total);
         emit Settled(
             id, g.mode, claim.result, claim.eventCount, claim.eventStreamCommitment, claim.finalStateHash, digest
         );

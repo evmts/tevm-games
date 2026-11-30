@@ -26,7 +26,7 @@ contract Sp1SettlementVerifier is ISettlementVerifier {
         programVKey = programVKey_;
     }
 
-    function configured() public view returns (bool) {
+    function configured() public view virtual returns (bool) {
         return sp1Verifier != address(0) && sp1Verifier.code.length != 0 && programVKey != bytes32(0);
     }
 
@@ -48,7 +48,7 @@ contract Sp1SettlementVerifier is ISettlementVerifier {
         bytes32 finalStateHash,
         uint8 result,
         bytes calldata proof
-    ) external view returns (bool) {
+    ) public view virtual returns (bool) {
         if (!configured()) revert VerifierUnconfigured();
         if (proof.length == 0) revert EmptyProof();
         ISP1Verifier(sp1Verifier).verifyProof(

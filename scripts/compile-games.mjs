@@ -93,12 +93,14 @@ export async function main() {
   const contract = compileContracts()
   const lobby = contract("GameLobby")
   const anchor = contract("WasmGame")
+  const adapter = contract("GatewaySettlementVerifier")
   await mkdir(new URL("generated/", root), { recursive: true })
   await writeFile(new URL("generated/games.json", root), JSON.stringify(games) + "\n")
   await writeFile(new URL("generated/lobby.json", root), JSON.stringify(lobby.abi))
   await writeFile(new URL("generated/wasm-game.json", root), JSON.stringify(anchor.abi))
+  await writeFile(new URL("generated/sp1-adapter.json", root), JSON.stringify(adapter.abi))
   await writeFile(new URL("generated/deployment.json", root),
-    JSON.stringify({ GameLobby: lobby.creation, WasmGame: anchor.creation }))
+    JSON.stringify({ GameLobby: lobby.creation, WasmGame: anchor.creation, GatewaySettlementVerifier: adapter.creation }))
 }
 
 if (import.meta.main) await main()

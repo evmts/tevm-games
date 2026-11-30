@@ -51,7 +51,7 @@ test("the operator notices a terminal move, settles it once from the hub and res
   t.after(() => chain.dispose())
   const call = (method,params=[]) => chain.runPromise(Transport.use(service=>service.request(method,params)))
   const accounts = await call("eth_accounts")
-  const hub = accounts[2]
+  const hub = accounts[2], payout = accounts[4], deployer = accounts[5]
   const receiptOf = hash => call("eth_getTransactionReceipt",[hash])
   const send = async tx => {
     const receipt = await receiptOf(await call("eth_sendTransaction", [{gas:"0xf00000", ...tx}]))
@@ -60,12 +60,12 @@ test("the operator notices a terminal move, settles it once from the hub and res
   }
   const keccak = bytes => chain.runPromise(AbiCodec.use(codec=>codec.keccak256(bytes)))
   const lobbyRead = (functionName,args=[]) => chain.runPromise(readContract({address:config.lobby,abi,functionName,args}))
-  const deploy = async data => (await send({from:hub,data})).contractAddress
+  const deploy = async data => (await send({from:deployer,data})).contractAddress
   const publish = async runtime => {
     const initial = await chain.runPromise(stateAfter({runtime}))
     return deploy((await chain.runPromise(publishGame(runtime, initial))).data)
   }
-  const lobbyCode = await chain.runPromise(AbiCodec.use(codec=>codec.encodeDeployData(abi,deployment.GameLobby,[[hub,zero,5n,10n,3600n,3600n]])))
+  const lobbyCode = await chain.runPromise(AbiCodec.use(codec=>codec.encodeDeployData(abi,deployment.GameLobby,[[hub,payout,zero,5n,10n,3600n,3600n]])))
   const config = {rpc, firstBlock:0, lobby:(await deploy(lobbyCode)).toLowerCase(),
     rules:{lines:await publish(games.lines.runtime), takeaway:await publish(games.takeaway.runtime)}}
   const builtins = {lines:await keccak(games.lines.runtime), takeaway:await keccak(games.takeaway.runtime)}
@@ -152,7 +152,7 @@ test("the operator notices a terminal move, settles it once from the hub and res
   assert.equal(BigInt(fieldOf(SETTLEMENT,record,"result")),1n)
   assert.equal(BigInt(fieldOf(GAME,await lobbyRead("getGame",[id]),"status")),3n)
   // Both fees are the hub's. Neither player paid anything after the final move.
-  assert.equal(await lobbyRead("credits",[hub]),10n)
+  assert.equal(await lobbyRead("credits",[payout]),10n)
   assert.equal(await lobbyRead("escrowed"),0n)
   assert.equal(BigInt(await call("eth_getBalance",[accounts[0],"latest"])),before.p1)
   assert.equal(BigInt(await call("eth_getBalance",[accounts[1],"latest"])),before.p2)
@@ -168,6 +168,6 @@ test("the operator notices a terminal move, settles it once from the hub and res
   assert.deepEqual(await second.active(),[])
   assert.deepEqual(await second.sweep(),[])
   assert.equal(await call("eth_getTransactionCount",[hub,"latest"]),nonce)
-  assert.equal(await lobbyRead("credits",[hub]),10n)
+  assert.equal(await lobbyRead("credits",[payout]),10n)
   assert.equal(outcomes.filter(entry => entry.status === "settled").length,1)
 })

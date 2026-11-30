@@ -113,6 +113,7 @@ contract GameLobbyTest is Harness {
     GameLobby.Mode internal constant ZK = GameLobby.Mode.Zk;
 
     address internal hub = actor("hub");
+    address internal recipient = actor("payout");
     address internal alice = actor("alice");
     address internal bob = actor("bob");
     address internal carol = actor("carol");
@@ -149,6 +150,7 @@ contract GameLobbyTest is Harness {
     function _cfg() internal view returns (GameLobby.Config memory) {
         return GameLobby.Config({
             hub: hub,
+            payoutRecipient: recipient,
             zkVerifier: address(adapter),
             feeTrustMeBro: FEE_T,
             feeZk: FEE_Z,
@@ -604,7 +606,7 @@ contract GameLobbyTest is Harness {
 
     // ------------------------------------------------------ settle: TrustMeBro
 
-    function test_Trust_HubSettlesAndIsPaidBothFees() public {
+    function test_Trust_HubSettlesAndPaysBothFeesToRecipient() public {
         uint256 id = _open(TRUST);
         (bytes memory state, GameLobby.Claim memory claim) = _playTakeaway();
         eq(claim.result, 1, "seat 0 wins");
@@ -622,16 +624,51 @@ contract GameLobbyTest is Harness {
         ok(s.finalStateHash == keccak256(state), "final state hash");
         ok(s.settlementDigest == digest, "digest");
 
-        eq(lobby.credits(hub), 2 * FEE_T, "hub credit");
+        eq(lobby.credits(recipient), 2 * FEE_T, "service credit");
         eq(lobby.credits(alice), 0, "winner is paid nothing");
         eq(lobby.credits(bob), 0, "loser is paid nothing");
         eq(lobby.escrowed(), 0, "escrow");
         _solvent();
 
         vm.prank(hub);
-        lobby.withdraw();
-        eq(hub.balance, 2 * FEE_T, "hub paid");
+        lobby.withdrawServiceFees();
+        eq(recipient.balance, 2 * FEE_T, "recipient paid");
         eq(address(lobby).balance, 0, "lobby empty");
+    }
+
+    function test_DeployerCannotSettleOrCollectServiceFees() public {
+        uint256 id = _open(TRUST);
+        (bytes memory state, GameLobby.Claim memory claim) = _playTakeaway();
+        vm.expectRevert(GameLobby.NotHub.selector);
+        lobby.settle(id, claim, state, "");
+        vm.prank(hub);
+        lobby.settle(id, claim, state, "");
+        eq(lobby.credits(recipient), 2 * FEE_T, "both fees go to recipient");
+        eq(lobby.credits(hub), 0, "signer holds no service fees");
+        vm.expectRevert(GameLobby.NothingToWithdraw.selector);
+        vm.prank(hub);
+        lobby.withdraw();
+        vm.expectRevert(GameLobby.NothingToWithdraw.selector);
+        lobby.withdraw();
+        lobby.withdrawServiceFees();
+        eq(recipient.balance, 2 * FEE_T, "permissionless trigger pays only recipient");
+    }
+
+    function test_Constructor_RequiresDistinctDeployerHubAndPayoutRecipient() public {
+        GameLobby.Config memory c = _cfg();
+        c.payoutRecipient = address(0);
+        vm.expectRevert(GameLobby.BadConfig.selector);
+        new GameLobby(c);
+        c.payoutRecipient = hub;
+        vm.expectRevert(GameLobby.BadConfig.selector);
+        new GameLobby(c);
+        c.payoutRecipient = address(this);
+        vm.expectRevert(GameLobby.BadConfig.selector);
+        new GameLobby(c);
+        c.payoutRecipient = recipient;
+        c.hub = address(this);
+        vm.expectRevert(GameLobby.BadConfig.selector);
+        new GameLobby(c);
     }
 
     function test_Trust_RejectsAnyoneButHub() public {
@@ -671,7 +708,7 @@ contract GameLobbyTest is Harness {
         lobby.settle(id, forged, forgedState, abi.encodePacked(r, s, v));
 
         ok(lobby.getGame(id).status == GameLobby.Status.Active, "still active");
-        eq(lobby.credits(hub), 0, "hub unpaid");
+        eq(lobby.credits(recipient), 0, "recipient unpaid");
         eq(lobby.escrowed(), 2 * FEE_T, "fees still escrowed");
         _solvent();
     }
@@ -689,7 +726,7 @@ contract GameLobbyTest is Harness {
 
         vm.prank(carol);
         other.settle(id, claim, state, "");
-        eq(other.credits(carol), 2 * FEE_T, "that lobby's hub is paid");
+        eq(other.credits(recipient), 2 * FEE_T, "that lobby's recipient is credited");
     }
 
     function test_Trust_HubClaimIsTheOnlyEvidence() public {
@@ -702,7 +739,7 @@ contract GameLobbyTest is Harness {
         lobby.settle(id, claim, state, "");
         eq(lobby.getSettlement(id).result, 2, "recorded as claimed");
         eq(lobby.credits(alice) + lobby.credits(bob), 0, "no player payout either way");
-        eq(lobby.credits(hub), 2 * FEE_T, "hub credit");
+        eq(lobby.credits(recipient), 2 * FEE_T, "service credit");
         _solvent();
     }
 
@@ -734,7 +771,7 @@ contract GameLobbyTest is Harness {
         vm.expectRevert(GameLobby.NotActive.selector);
         vm.prank(hub);
         lobby.settle(id, claim, state, "");
-        eq(lobby.credits(hub), 2 * FEE_T, "credited once");
+        eq(lobby.credits(recipient), 2 * FEE_T, "credited once");
         _solvent();
     }
 
@@ -755,12 +792,12 @@ contract GameLobbyTest is Harness {
         vm.prank(carol);
         lobby.settle(id, canonical, state, hex"02");
         ok(lobby.getGame(id).status == GameLobby.Status.Active, "game still active");
-        eq(lobby.credits(hub), 0, "no premature fee credit");
+        eq(lobby.credits(recipient), 0, "no premature fee credit");
 
         vm.prank(hub);
         lobby.settle(id, canonical, state, hex"02");
         ok(lobby.getSettlement(id).eventStreamCommitment == canonical.eventStreamCommitment, "canonical head");
-        eq(lobby.credits(hub), 2 * FEE_Z, "one fee per seat");
+        eq(lobby.credits(recipient), 2 * FEE_Z, "one fee per seat");
         _solvent();
     }
 
@@ -774,7 +811,7 @@ contract GameLobbyTest is Harness {
         lobby.settle(id, claim, state, proof);
 
         ok(lobby.getSettlement(id).mode == ZK, "recorded as Zk");
-        eq(lobby.credits(hub), 2 * FEE_Z, "hub credit");
+        eq(lobby.credits(recipient), 2 * FEE_Z, "service credit");
         _solvent();
     }
 
@@ -1017,7 +1054,7 @@ contract GameLobbyTest is Harness {
         eq(lobby.getSettlement(id).result, 3, "draw");
         // A draw pays nobody but the hub. There is no stake to split.
         eq(lobby.credits(alice) + lobby.credits(bob), 0, "no player payout");
-        eq(lobby.credits(hub), 2 * FEE_T, "hub credit");
+        eq(lobby.credits(recipient), 2 * FEE_T, "service credit");
     }
 
     // ---------------------------------------------------------------- timeout
@@ -1062,7 +1099,7 @@ contract GameLobbyTest is Harness {
         ok(lobby.getGame(id).status == GameLobby.Status.Refunded, "refunded");
         eq(lobby.credits(alice), FEE_T, "seat 0 credit");
         eq(lobby.credits(bob), FEE_T, "seat 1 credit");
-        eq(lobby.credits(hub), 0, "hub unpaid");
+        eq(lobby.credits(recipient), 0, "recipient unpaid");
         eq(lobby.credits(carol), 0, "caller gets nothing");
         _solvent();
 
@@ -1160,18 +1197,20 @@ contract GameLobbyTest is Harness {
         _solvent();
     }
 
-    function test_Withdraw_RejectingHubCannotBlockPlayers() public {
-        // The hub is credited, never pushed to, so a hub that cannot receive ETH blocks nothing.
-        RejectingSeat badHub = new RejectingSeat(lobby);
+    function test_Withdraw_RejectingRecipientCannotBlockPlayers() public {
+        // A recipient that rejects its funds cannot block other accounts' refunds.
+        RejectingSeat badRecipient = new RejectingSeat(lobby);
         GameLobby.Config memory c = _cfg();
-        c.hub = address(badHub);
+        c.payoutRecipient = address(badRecipient);
         GameLobby l = new GameLobby(c);
 
         uint256 id = _openOn(l, TRUST);
         (bytes memory state, GameLobby.Claim memory claim) = _playTakeaway();
-        vm.prank(address(badHub));
+        vm.prank(hub);
         l.settle(id, claim, state, "");
-        eq(l.credits(address(badHub)), 2 * FEE_T, "hub credit");
+        eq(l.credits(address(badRecipient)), 2 * FEE_T, "service credit");
+        vm.expectRevert(GameLobby.TransferFailed.selector);
+        l.withdrawServiceFees();
 
         uint256 second = _openOn(l, TRUST);
         _warpPast(l.getGame(second).settleDeadline);
@@ -1185,7 +1224,7 @@ contract GameLobbyTest is Harness {
     // ----------------------------------------------------------- conservation
 
     function test_Conservation_AcrossSettledUnfilledAndExpiredGames() public {
-        uint256 total = alice.balance + bob.balance + carol.balance + hub.balance;
+        uint256 total = alice.balance + bob.balance + carol.balance + recipient.balance;
 
         // A: TrustMeBro, settled.
         uint256 a = _open(TRUST);
@@ -1217,7 +1256,7 @@ contract GameLobbyTest is Harness {
 
         eq(lobby.escrowed(), 0, "nothing escrowed");
         eq(lobby.totalCredits(), 2 * FEE_T + FEE_Z + 2 * FEE_T + 2 * FEE_Z, "credits");
-        eq(lobby.credits(hub), 2 * FEE_T + 2 * FEE_T, "hub earned settled games only");
+        eq(lobby.credits(recipient), 2 * FEE_T + 2 * FEE_T, "only settled fees accrue");
         eq(lobby.credits(alice), FEE_Z, "alice refund");
         eq(lobby.credits(bob), FEE_Z, "bob refund");
         eq(lobby.credits(carol), FEE_Z, "carol refund");
@@ -1229,12 +1268,12 @@ contract GameLobbyTest is Harness {
         vm.prank(carol);
         lobby.withdraw();
         vm.prank(hub);
-        lobby.withdraw();
+        lobby.withdrawServiceFees();
 
         eq(address(lobby).balance, 0, "lobby empty");
         eq(lobby.totalCredits(), 0, "no credits left");
-        eq(alice.balance + bob.balance + carol.balance + hub.balance, total, "ETH conserved");
-        eq(hub.balance, 2 * FEE_T + 2 * FEE_T, "hub total");
+        eq(alice.balance + bob.balance + carol.balance + recipient.balance, total, "ETH conserved");
+        eq(recipient.balance, 2 * FEE_T + 2 * FEE_T, "recipient total");
     }
 
     function testFuzz_Conservation_RefundPaths(uint8 modeSeed, bool fill) public {
