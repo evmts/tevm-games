@@ -12,7 +12,5 @@ name = "tevm-games-prover"
 path = "src/main.rs"
 
 [dependencies]
-sp1-sdk = { version = "=5.2.2", default-features = false }
+sp1-sdk = { version = "=6.10.0", default-features = false, features = ["blocking"] }
 
-[build-dependencies]
-sp1-build = "=5.2.2"

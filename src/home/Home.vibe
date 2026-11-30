@@ -39,6 +39,7 @@ const HomeViewSchema = Schema.Struct({
     chain: Schema.String,
     onBase: Schema.Boolean,
     balance: Schema.String,
+    usdc: Schema.String,
     error: Schema.String,
     pending: Schema.Boolean,
     action: Schema.Literals(["", "discover", "connect", "disconnect", "refresh"]),
@@ -189,7 +190,7 @@ export const HomeNoDeps = Html.component({
     const welcome = () => {
       const release = view.release
       const live = release.phase === "available" || release.phase === "external"
-      const label = [h.span.children("Download for Mac"), h.span.class("hm-cta-sub").children(" (Apple silicon)")]
+      const label = [h.span.children("Download for Mac")]
       const download = live
         ? (release.phase === "external"
           ? h.a.class("btn btn-primary hm-cta").attr("href", release.url).attr("rel", "noopener").children(...label)
@@ -197,11 +198,11 @@ export const HomeNoDeps = Html.component({
         // Not a link yet: the archive is unconfirmed or unpublished. It keeps its place in the tab order.
         : h.a.class("btn btn-primary hm-cta").attr("role", "link").attr("aria-disabled", "true").attr("tabindex", "0")
           .attr("aria-describedby", "hm-release-note").children(...label)
-      const note = release.phase === "checking" ? "Checking that the download is published."
-        : release.phase === "available" ? ["Zip archive for macOS on Apple silicon.", release.detail].filter((part) => part !== "").join(" ")
+      const note = release.phase === "checking" ? "Checking release…"
+        : release.phase === "available" ? release.detail
         : release.phase === "external" ? `Opens the release on ${release.detail}.`
-        : release.phase === "missing" ? "The Mac app is not published yet. The web app is ready now."
-        : view.online ? "The download could not be checked, so this link may not work yet."
+        : release.phase === "missing" ? "Mac download unavailable."
+        : view.online ? "Could not check the latest release."
         : "You are offline. The download needs a connection."
       const recheck = release.phase === "missing" || release.phase === "unknown"
         ? [press("Check again", "btn-quiet hm-inline", request("check-release"))]
@@ -216,13 +217,13 @@ export const HomeNoDeps = Html.component({
             ),
             h.div.class("hm-choices").attr("role", "group").attr("aria-label", "How to open Base Arcade").children(
               h.section.class("hm-choice").attr("aria-labelledby", "hm-choice-mac").children(
-                h.h2.attr("id", "hm-choice-mac").children("Mac app"),
+                h.h2.attr("id", "hm-choice-mac").children("Mac wallet"),
                 h.p.class("muted").children("Create or restore a wallet on your Mac."),
                 download,
                 h.p.class("hm-note").attr("id", "hm-release-note").attr("role", "status").children(note, ...recheck)
               ),
               h.section.class("hm-choice").attr("aria-labelledby", "hm-choice-web").children(
-                h.h2.attr("id", "hm-choice-web").children("Web"),
+                h.h2.attr("id", "hm-choice-web").children("Web arcade"),
                 h.p.class("muted").children("Explore now. Connect your wallet when you need it."),
                 press("Continue on web", "hm-cta hm-cta-web", request("continue-web"))
               )
@@ -258,12 +259,13 @@ export const HomeNoDeps = Html.component({
         }
         if (wallet.providers.length === 0) {
           return [
-            h.p.children("No wallet was found in this browser."),
+            h.p.children("See an address, or connect your own wallet."),
             h.p.class("muted").children(
               "Use your wallet’s in-app browser, or install a browser wallet."
             ),
             ...alert(wallet.error),
             h.div.class("row").children(
+              h.a.class("btn btn-primary hm-linkbtn").attr("href","#/explorer").children("Explore an address"),
               h.a.class("btn hm-linkbtn").attr("href","https://metamask.io/download/").attr("target","_blank").attr("rel","noopener noreferrer").children("Get MetaMask"),
               press(wallet.action === "discover" ? "Looking" : "Look again", "btn-quiet", request("discover"), wallet.action === "discover")
             )
@@ -294,7 +296,8 @@ export const HomeNoDeps = Html.component({
             "Balance",
             h.span.class(`chip${wallet.onBase ? " chip-confirmed" : ""}`).children(wallet.chain === "" ? "Unknown network" : wallet.chain)
           ),
-          balance
+          balance,
+          ...(wallet.onBase ? [h.p.class("hm-stablecoin").children(wallet.usdc === "" ? "USDC balance unavailable" : wallet.usdc + " USDC")] : [])
         ),
         h.p.class("hm-address").children(
           h.span.class("hm-address-label").children("Address"),

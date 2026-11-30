@@ -818,3 +818,9 @@
     transform: none;
   }
 }
+
+.hm-stablecoin { font-size: var(--text-lg); color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 42rem) {
+  .hm-actions { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .hm-action-detail { font-size: var(--text-xs); }
+}

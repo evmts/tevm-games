@@ -1,1 +1,6 @@
-{ "tag": "", "bytes": 0, "sha256": "" }
+{
+  "tag": "",
+  "bytes": 0,
+  "sha256": "",
+  "notarized": false
+}

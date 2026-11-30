@@ -16,12 +16,13 @@ export function lowerAddress(value: unknown): string | null {
  * decimal with at most `decimals` fractional digits. Nothing is rounded.
  */
 export function parseUnits(text: string, decimals: number): bigint | null {
-  const match = /^(\d{1,60})(?:\.(\d{1,60}))?$/.exec(text.trim())
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) return null
+  const match = /^(\d{1,78})(?:\.(\d{1,255}))?$/.exec(text.trim())
   if (match === null) return null
   const fraction = match[2] ?? ""
   if (fraction.length > decimals) return null
   const units = BigInt(match[1] + fraction.padEnd(decimals, "0"))
-  return units > 0n ? units : null
+  return units > 0n && units < (1n << 256n) ? units : null
 }
 
 /** Base units as an exact decimal string. Trailing zeros are dropped. Nothing is rounded. */

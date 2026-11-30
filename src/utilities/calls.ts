@@ -44,6 +44,7 @@ const QUANTITY = /^0x(?:0|[1-9a-f][0-9a-f]{0,63})$/
 /** The permitted shape `call` has, judged from its bytes, or null. */
 export function classify(call: ReviewedCall): CallKind | null {
   const to = call.to
+  if (typeof call.data !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(call.data)) return null
   const data = call.data.toLowerCase()
   if (!ADDRESS.test(to) || to !== to.toLowerCase() || to === ZERO_ADDRESS || !QUANTITY.test(call.value)) return null
   const value = BigInt(call.value)

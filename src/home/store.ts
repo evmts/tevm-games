@@ -53,6 +53,7 @@ export interface WalletView {
   readonly chain: string
   readonly onBase: boolean
   /** Formatted ETH without a ticker, or "" when no balance has been read. */
+  readonly usdc: string
   readonly balance: string
   readonly error: string
   readonly pending: boolean
@@ -397,12 +398,12 @@ export class HomeStore {
     try {
       const answer = await fetch(RELEASE_API, { headers: { accept: "application/json" }, cache: "no-store" })
       if (answer.ok && (answer.headers.get("content-type") ?? "").includes("json")) {
-        const body = await answer.json() as { available?: unknown; url?: unknown; version?: unknown; bytes?: unknown }
+        const body = await answer.json() as { available?: unknown; url?: unknown; version?: unknown; bytes?: unknown; notarized?: unknown }
         // Only a web address may replace the default link.
         const offered = typeof body.url === "string" && /^https?:$/.test(new URL(body.url, location.href).protocol) ? body.url : ""
         const url = offered !== "" ? offered : this.release.url
         const version = typeof body.version === "string" && body.version !== "" ? `Version ${body.version}` : ""
-        const detail = [version, megabytes(body.bytes)].filter((part) => part !== "").join(" · ")
+        const detail = ["Apple silicon · macOS 26.2+", version, megabytes(body.bytes), body.notarized === true ? "Apple notarized" : "Developer ID signed · Apple notarization pending"].filter((part) => part !== "").join(" · ")
         return settle(body.available === true ? { phase: "available", url, detail } : { phase: "missing", detail: "" })
       }
       if (target.origin !== location.origin) return settle({ phase: "external", detail: target.hostname })
@@ -621,6 +622,7 @@ export class HomeStore {
       chain: chain === null ? "" : BASE_CHAINS[chain] ?? `Chain ${chain}`,
       onBase: chain !== null && chain in BASE_CHAINS,
       balance: live?.balance ?? "",
+      usdc: live?.usdc ?? "",
       error: live?.error ?? this.walletFault,
       pending: live?.pending ?? false,
       action: this.walletAction,

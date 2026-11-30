@@ -3,10 +3,12 @@ pragma solidity ^0.8.24;
 
 import {GameLobby} from "../src/GameLobby.sol";
 import {WasmGame} from "../src/WasmGame.sol";
+import {GatewaySettlementVerifier} from "../src/GatewaySettlementVerifier.sol";
 import {Sp1SettlementVerifier} from "../src/Sp1SettlementVerifier.sol";
-import {SP1Verifier} from "./sp1/v5.0.0/SP1VerifierGroth16.sol";
+import {SP1Verifier} from "./sp1/v6.1.0/SP1VerifierGroth16.sol";
 
 interface ProofInput {
+    function envAddress(string calldata name) external view returns (address);
     function envBytes(string calldata name) external view returns (bytes memory);
     function envBytes32(string calldata name) external view returns (bytes32);
     function chainId(uint256 id) external;
@@ -21,6 +23,15 @@ interface ProofInput {
 contract Groth16SettlementTest {
     ProofInput private constant vm = ProofInput(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
+    function settlementVerifier(bytes32 program) private returns (Sp1SettlementVerifier) {
+        address gateway = vm.envAddress("ARCADE_TEST_GATEWAY");
+        if (gateway != address(0)) {
+            require(block.chainid == 8453 && gateway.code.length > 0, "missing Base gateway");
+            return new GatewaySettlementVerifier(gateway, program, 0x4388a21c);
+        }
+        return new Sp1SettlementVerifier(address(new SP1Verifier()), program);
+    }
+
     struct Claim {
         bytes32 opening;
         bytes32 head;
@@ -33,19 +44,18 @@ contract Groth16SettlementTest {
         bytes memory proof = vm.envBytes("ARCADE_TEST_GROTH16_PROOF");
         bytes memory committed = vm.envBytes("ARCADE_TEST_GROTH16_PUBLIC");
         bytes32 program = vm.envBytes32("ARCADE_TEST_GROTH16_VKEY");
-        require(committed.length == 160 && proof.length == 260 && program != 0, "invalid SP1 fixture");
+        require(committed.length == 160 && proof.length == 356 && program != 0, "invalid SP1 fixture");
         Claim memory c = abi.decode(committed, (Claim));
         require(c.count > 0 && c.result >= 1 && c.result <= 3, "expected a terminal game");
 
-        SP1Verifier groth16 = new SP1Verifier();
-        Sp1SettlementVerifier verifier = new Sp1SettlementVerifier(address(groth16), program);
+        Sp1SettlementVerifier verifier = settlementVerifier(program);
         require(keccak256(verifier.publicValues(c.opening, c.head, c.count, c.state, c.result)) == keccak256(committed));
         require(verifier.verify(c.opening, c.head, c.count, c.state, c.result, proof));
 
         vm.expectRevert();
         verifier.verify(c.opening, c.head, c.count, bytes32(uint256(c.state) ^ 1), c.result, proof);
 
-        Sp1SettlementVerifier otherProgram = new Sp1SettlementVerifier(address(groth16), bytes32(uint256(program) ^ 1));
+        Sp1SettlementVerifier otherProgram = settlementVerifier(bytes32(uint256(program) ^ 1));
         vm.expectRevert();
         otherProgram.verify(c.opening, c.head, c.count, c.state, c.result, proof);
     }
@@ -63,9 +73,7 @@ contract Groth16SettlementTest {
         vm.warp(100);
         Claim memory c = abi.decode(vm.envBytes("ARCADE_TEST_GROTH16_PUBLIC"), (Claim));
         vm.cloneAccount(address(new WasmGame(vm.envBytes("ARCADE_TEST_GAME_MODULE"), keccak256(hex"0100"))), RULES);
-        vm.cloneAccount(address(new Sp1SettlementVerifier(
-            address(new SP1Verifier()), vm.envBytes32("ARCADE_TEST_GROTH16_VKEY")
-        )), ADAPTER);
+        vm.cloneAccount(address(settlementVerifier(vm.envBytes32("ARCADE_TEST_GROTH16_VKEY"))), ADAPTER);
         vm.cloneAccount(address(new GameLobby(GameLobby.Config(HUB, PAYOUT, ADAPTER, 1, 10, 600, 3600))), address(lobby));
         vm.deal(FIRST, 10);
         vm.deal(SECOND, 10);
@@ -85,8 +93,9 @@ contract Groth16SettlementTest {
         lobby.settle(matchId, claim, hex"0001", proof);
         require(lobby.getGame(matchId).status == GameLobby.Status.Settled, "unsettled");
         require(lobby.escrowed() == 0 && lobby.credits(PAYOUT) == 20 && lobby.credits(HUB) == 0, "fee mismatch");
+        uint256 startingBalance = PAYOUT.balance;
         vm.prank(HUB);
         lobby.withdrawServiceFees();
-        require(PAYOUT.balance == 20 && lobby.credits(PAYOUT) == 0, "unpaid");
+        require(PAYOUT.balance == startingBalance + 20 && lobby.credits(PAYOUT) == 0, "unpaid");
     }
 }

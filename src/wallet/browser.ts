@@ -2,7 +2,7 @@ import { classify } from "../utilities/calls.ts"
 // Platform boundary for injected providers. Only the selected provider sees wallet requests.
 import { Effect } from "effect"
 import { CustomTransport, type Eip1193Provider } from "voltaire-effect/transport"
-import { BASE_CHAIN, walletIdentity, readBalance, switchToBase, submitReviewed, type WalletTransaction } from "./operations.vibe"
+import { BASE_CHAIN, walletIdentity, readBalance, readUsdcBalance, switchToBase, submitReviewed, type WalletTransaction } from "./operations.vibe"
 
 interface Provider extends Eip1193Provider {
   on?(event:string, listener:()=>void):void
@@ -10,12 +10,12 @@ interface Provider extends Eip1193Provider {
 }
 interface Entry { id:string; name:string; provider:Provider; rdns:string }
 export interface WalletSnapshot {
-  address:string|null; chainId:string|null; balance:string|null; error:string|null
+  address:string|null; chainId:string|null; balance:string|null; usdc:string|null; error:string|null
   pending:boolean; providers:{id:string;name:string}[]
 }
 const providers = new Map<string,Entry>()
 const listeners = new Set<(state:WalletSnapshot)=>void>()
-let state:WalletSnapshot = {address:null,chainId:null,balance:null,error:null,pending:false,providers:[]}
+let state:WalletSnapshot = {address:null,chainId:null,balance:null,usdc:null,error:null,pending:false,providers:[]}
 let selected:Entry|undefined
 let listening = false
 let version = 0
@@ -79,11 +79,16 @@ export async function refreshWallet() {
   try {
     const identity=await Effect.runPromise(Effect.provide(walletIdentity(false),transport))
     if (!current()) return
-    publish({...identity,balance:null,error:identity.chainId!==BASE_CHAIN ? "Switch your wallet to Base to transact." : null})
+    publish({...identity,balance:null,usdc:null,error:identity.chainId!==BASE_CHAIN ? "Switch your wallet to Base to transact." : null})
     if (!identity.address || identity.chainId!==BASE_CHAIN) return
-    const balance=await Effect.runPromise(Effect.provide(readBalance(identity.address),transport))
-    if (current()) publish({balance})
-  } catch(e) { if (current()) publish({balance:null,error:walletMessage(e)}) }
+    const [eth,usdc]=await Promise.allSettled([
+      Effect.runPromise(Effect.provide(readBalance(identity.address),transport)),
+      Effect.runPromise(Effect.provide(readUsdcBalance(identity.address),transport))
+    ])
+    if (current()) publish({balance:eth.status==="fulfilled"?eth.value:null,
+      usdc:usdc.status==="fulfilled"?usdc.value:null,
+      error:eth.status==="rejected" ? "ETH balance unavailable. Refresh to try again." : null})
+  } catch(e) { if (current()) publish({balance:null,usdc:null,error:walletMessage(e)}) }
 }
 export async function restoreWallet() {
   discoverWallets()
@@ -101,7 +106,7 @@ export async function connectWallet(id?:string) {
   select(entry)
   const ticket=version
   const transport=CustomTransport(entry.provider)
-  publish({pending:true,address:null,balance:null,chainId:null,error:null})
+  publish({pending:true,address:null,balance:null,usdc:null,chainId:null,error:null})
   try {
     const identity=await Effect.runPromise(Effect.provide(walletIdentity(true),transport))
     if (version!==ticket) return
@@ -111,13 +116,13 @@ export async function connectWallet(id?:string) {
     remember(entry.rdns)
     await refreshWallet()
   } catch(e) {
-    if(version===ticket) { select(undefined);remember(null);publish({pending:false,address:null,chainId:null,balance:null,error:walletMessage(e)}) }
+    if(version===ticket) { select(undefined);remember(null);publish({pending:false,address:null,chainId:null,balance:null,usdc:null,error:walletMessage(e)}) }
     throw e
   } finally { if (version===ticket) publish({pending:false}) }
 }
 export function disconnectWallet() {
   select(undefined);remember(null)
-  publish({address:null,chainId:null,balance:null,pending:false,error:null})
+  publish({address:null,chainId:null,balance:null,usdc:null,pending:false,error:null})
 }
 export async function sendWalletTransaction(tx:WalletTransaction, expectedAccount:string) {
   const entry=selected

@@ -156,8 +156,8 @@ export const CONTRACTS = {
     source: BASENAMES
   },
   basenamesController: {
-    address: "0x4ccb0bb02fcaba27e82a56646e81d8c5bc4119a5",
-    what: "Basenames RegistrarController: availability and price reads",
+    address: "0xa7d2607c6bd39ae9521e514026cbb078405ab322",
+    what: "Basenames UpgradeableRegistrarController proxy: availability and price reads",
     attest: "price shown only together with the registrar's own expiry read",
     source: BASENAMES
   }

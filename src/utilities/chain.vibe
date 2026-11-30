@@ -1,10 +1,10 @@
 import {
-  AbiCodec, estimateGas, ethCall, getBlockByNumber, getChainId, getCode, getMaxPriorityFeePerGas,
+  AbiCodec, estimateGas, ethCall, getBalance, getBlockByNumber, getChainId, getCode, getMaxPriorityFeePerGas,
   getTransactionCount, getTransactionReceipt, utf8ToHex, waitForTransactionReceipt,
   type Address, type Hex
 } from "@tevm/effect"
 import { describe } from "../../network/config.vibe"
-import type { ReviewedCall } from "./calls.ts"
+import { classify, type ReviewedCall } from "./calls.ts"
 import { BASE_CHAIN_ID, CONTRACTS, WETH, type KnownToken } from "./registry.ts"
 import {
   ADDRESS, ZERO_ADDRESS, addressWord, decodeText, encodeText, formatUnits, normalizeBasename, word, wordAddress, words
@@ -29,6 +29,15 @@ export function reasonOf(cause: unknown): string {
   return text.length > 240 ? text.slice(0, 240) + "…" : text
 }
 
+// Convert fallible JavaScript scalar and ABI operations to typed Effect failures.
+const checked = <A>(read: () => A) => Effect.try({ try: read, catch: () => fail("Invalid argument or malformed Base response.") })
+const integer = (value: string | number) => Effect.try({ try: () => BigInt(value), catch: () => fail("Invalid Base quantity.") })
+const abiWord = (value: bigint) => checked(() => word(value))
+const abiAddress = (value: string) => checked(() => addressWord(value))
+const addressResult = (value: string | undefined) => checked(() => wordAddress(value))
+const basename = (value: string) => checked(() => normalizeBasename(value))
+const ether = (value: bigint) => checked(() => formatUnits(value, 18))
+
 effect function keccak(data: string) {
   const codec = try AbiCodec
   return (try codec.keccak256(data as Hex)).toLowerCase()
@@ -51,19 +60,26 @@ export effect function staticCall(to: string, signature: string, args: ReadonlyA
 }
 
 export effect function readUint(to: string, signature: string, args: ReadonlyArray<string>, what: string) {
-  const first = words(try staticCall(to, signature, args))[0]
+  const output = try staticCall(to, signature, args)
+  const first = (try checked(() => words(output)))[0]
   if (first === undefined) throw fail(what + " could not be read from " + to + " on Base.")
-  return BigInt("0x" + first)
+  return try integer("0x" + first)
 }
 
 export effect function readAddress(to: string, signature: string, args: ReadonlyArray<string>, what: string) {
-  const value = wordAddress(words(try staticCall(to, signature, args))[0])
+  const output = try staticCall(to, signature, args)
+  const value = try checked(() => wordAddress(words(output)[0]))
   if (value === null) throw fail(what + " could not be read from " + to + " on Base.")
   return value
 }
 
 export effect function readText(to: string, signature: string, what: string) {
-  const value = decodeText(try staticCall(to, signature))
+  return try readTextWithArgs(to, signature, [], what)
+}
+
+effect function readTextWithArgs(to: string, signature: string, args: ReadonlyArray<string>, what: string) {
+  const output = try staticCall(to, signature, args)
+  const value = try checked(() => decodeText(output))
   if (value === null) throw fail(what + " could not be read from " + to + " on Base.")
   return value
 }
@@ -106,7 +122,7 @@ export effect function parseAddress(input: string) {
   return lower
 }
 
-const ROOT = "0x" + "00".repeat(32)
+const ROOT = "0x0000000000000000000000000000000000000000000000000000000000000000"
 
 /** ENS namehash of an already normalized name. */
 export effect function namehash(name: string) {
@@ -119,16 +135,13 @@ export effect function namehash(name: string) {
   return node
 }
 
-let registryAttested = false
 /** The Basenames registry must name the BaseRegistrar as owner of base.eth. */
 effect function attestBasenames() {
-  if (registryAttested) return
   const node = try namehash("base.eth")
   const owner = try readAddress(CONTRACTS.basenamesRegistry.address, "owner(bytes32)", [node.slice(2)], "The owner of base.eth")
   if (owner !== CONTRACTS.basenamesBaseRegistrar.address) {
     throw fail("The Basenames registry on this RPC does not match the published deployment. No name was resolved.")
   }
-  registryAttested = true
 }
 
 /** The address a normalized Basename resolves to on Base, or null. */
@@ -150,9 +163,11 @@ export effect function primaryBasename(address: string) {
   const root = try namehash("80002105.reverse")
   const label = try keccak(utf8ToHex(address.slice(2).toLowerCase()))
   const node = (try keccak(root + label.slice(2))).slice(2)
-  const claimed = decodeText(try staticCall(CONTRACTS.basenamesResolver.address, "name(bytes32)", [node]))
+  const resolver = try readAddress(CONTRACTS.basenamesRegistry.address, "resolver(bytes32)", [node], "The reverse resolver")
+  if (resolver === ZERO_ADDRESS) return ""
+  const claimed = try readTextWithArgs(resolver, "name(bytes32)", [node], "The primary name")
   if (claimed === null || claimed === "") return ""
-  const name = normalizeBasename(claimed)
+  const name = try basename(claimed)
   if (name === null || name !== claimed) return ""
   return (try resolveBasename(name)) === address ? name : ""
 }
@@ -162,7 +177,7 @@ export effect function resolveTarget(input: string) {
   const text = input.trim()
   if (text === "") throw fail("Enter an address or a Basename.")
   if (/^0x/i.test(text)) return { address: try parseAddress(text), name: "" }
-  const name = normalizeBasename(text)
+  const name = try basename(text)
   if (name === null) {
     throw fail("Enter a 0x address or a Basename such as name.base.eth. Names here may use a-z, 0-9 and hyphens.")
   }
@@ -186,7 +201,7 @@ const YEAR = 31536000n
 
 effect function yearPrice(label: string) {
   return readUint(
-    CONTRACTS.basenamesController.address, "registerPrice(string,uint256)", [word(64n), word(YEAR), encodeText(label)], "The price"
+    CONTRACTS.basenamesController.address, "registerPrice(string,uint256)", [try abiWord(64n), try abiWord(YEAR), try checked(() => encodeText(label))], "The price"
   ) catch () => null
 }
 
@@ -202,7 +217,7 @@ export effect function basenameRecord(name: string, now: bigint) {
     : null
   const address = live ? try resolveBasename(name) : null
   const available = (try readUint(
-    CONTRACTS.basenamesController.address, "available(string)", [word(32n), encodeText(label)], "The availability of " + name
+    CONTRACTS.basenamesController.address, "available(string)", [try abiWord(32n), try checked(() => encodeText(label))], "The availability of " + name
   )) === 1n
   const price = available ? try yearPrice(label) : null
   const record: BasenameRecord = { name, expires, owner, address, available, yearPrice: price }
@@ -214,15 +229,15 @@ export effect function basenameRecord(name: string, now: bigint) {
 // ---------------------------------------------------------------------------
 
 export effect function ethBalance(address: string) {
-  return try readUint(CONTRACTS.multicall3.address, "getEthBalance(address)", [addressWord(address)], "The ETH balance")
+  return try getBalance(address as Address, "latest")
 }
 
 export effect function tokenBalance(token: string, owner: string) {
-  return try readUint(token, "balanceOf(address)", [addressWord(owner)], "The token balance")
+  return try readUint(token, "balanceOf(address)", [try abiAddress(owner)], "The token balance")
 }
 
 export effect function allowanceOf(token: string, owner: string, spender: string) {
-  return try readUint(token, "allowance(address,address)", [addressWord(owner), addressWord(spender)], "The allowance")
+  return try readUint(token, "allowance(address,address)", [try abiAddress(owner), try abiAddress(spender)], "The allowance")
 }
 
 export interface TokenMeta {
@@ -248,21 +263,18 @@ export effect function tokenMeta(token: string) {
   return meta
 }
 
-const attested = new Set<string>()
 /** A registry token must report the symbol and decimals its issuer documents. */
 export effect function attestToken(token: KnownToken) {
-  if (attested.has(token.address)) return
   const symbol = try readText(token.address, "symbol()", token.symbol + "'s symbol")
   const decimals = try readUint(token.address, "decimals()", [], token.symbol + "'s decimals")
-  if (symbol !== token.symbol || decimals !== BigInt(token.decimals)) {
+  if (symbol !== token.symbol || decimals !== (try integer(token.decimals))) {
     throw fail("The contract at " + token.address + " does not identify itself as " + token.symbol + " on this RPC. Nothing was prepared.")
   }
-  attested.add(token.address)
 }
 
 /** Whether `owner` owns ERC-721 `id` of `collection` right now. Null when the contract will not say. */
 export effect function ownsNft(collection: string, id: bigint, owner: string) {
-  const holder = readAddress(collection, "ownerOf(uint256)", [word(id)], "The owner") catch () => null
+  const holder = readAddress(collection, "ownerOf(uint256)", [try abiWord(id)], "The owner") catch () => null
   return holder === null ? null : holder === owner
 }
 
@@ -303,7 +315,7 @@ export effect function receiptSummary(hash: string) {
   const party = (value: unknown) => typeof value === "string" && ADDRESS.test(value) ? value.toLowerCase() : null
   const summary: ReceiptSummary = {
     status: receipt.status === "0x1" ? "succeeded" : "reverted",
-    block: BigInt(receipt.blockNumber),
+    block: try integer(receipt.blockNumber),
     from: party(fields["from"]),
     to: party(fields["to"])
   }
@@ -327,7 +339,7 @@ export effect function feeSnapshot() {
   if (head === null) throw fail("Base's latest block is unavailable.")
   const baseFee = (head as unknown as Record<string, unknown>)["baseFeePerGas"]
   if (typeof baseFee !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(baseFee)) throw fail("Base's latest block reports no base fee.")
-  const fees: Fees = { block: BigInt(head.number), baseFee: BigInt(baseFee), tip: try getMaxPriorityFeePerGas() }
+  const fees: Fees = { block: try integer(head.number), baseFee: try integer(baseFee), tip: try getMaxPriorityFeePerGas() }
   return fees
 }
 
@@ -337,7 +349,7 @@ export effect function feeSnapshot() {
  */
 export effect function l1FeeUpperBound(size: bigint) {
   return readUint(
-    CONTRACTS.gasPriceOracle.address, "getL1FeeUpperBound(uint256)", [word(size)], "The L1 data fee"
+    CONTRACTS.gasPriceOracle.address, "getL1FeeUpperBound(uint256)", [try abiWord(size)], "The L1 data fee"
   ) catch () => null
 }
 
@@ -354,11 +366,12 @@ export effect function ethUsd() {
   const description = try readText(feed, "description()", "The price feed's description")
   const decimals = try readUint(feed, "decimals()", [], "The price feed's decimals")
   if (description !== "ETH / USD" || decimals !== 8n) throw fail("The ETH / USD feed did not identify itself. No dollar value is shown.")
-  const round = words(try staticCall(feed, "latestRoundData()"))
+  const output = try staticCall(feed, "latestRoundData()")
+  const round = try checked(() => words(output))
   if (round.length !== 5) throw fail("The ETH / USD feed returned an unreadable answer. No dollar value is shown.")
-  const price = BigInt("0x" + round[1])
+  const price = try integer("0x" + round[1])
   if (price === 0n || price >= 1n << 255n) throw fail("The ETH / USD feed returned no price. No dollar value is shown.")
-  const quote: EthUsd = { price, updatedAt: BigInt("0x" + round[3]) }
+  const quote: EthUsd = { price, updatedAt: try integer("0x" + round[3]) }
   return quote
 }
 
@@ -381,10 +394,12 @@ export interface Plan {
  * wallet prompt, when the call would revert or the account cannot pay for it.
  */
 export effect function planCall(from: string, call: ReviewedCall) {
-  const value = BigInt(call.value)
+  try requireBase()
+  if ((try checked(() => classify(call))) === null) throw fail("Unrecognized transaction. Nothing was prepared.")
+  const value = try integer(call.value)
   const eth = try ethBalance(from)
   if (eth < value) {
-    throw fail("This account holds " + formatUnits(eth, 18) + " ETH, less than the " + formatUnits(value, 18) + " ETH this needs.")
+    throw fail("This account holds " + (try ether(eth)) + " ETH, less than the " + (try ether(value)) + " ETH this needs.")
   }
   const transaction = { from: from as Address, to: call.to as Address, value, data: call.data as Hex }
   try Effect.mapError(ethCall(transaction), cause =>
@@ -392,12 +407,12 @@ export effect function planCall(from: string, call: ReviewedCall) {
   const gas = try Effect.mapError(estimateGas(transaction), cause =>
     fail("Base could not estimate gas for this transaction, so your wallet was not opened: " + reasonOf(cause)))
   const fees = try feeSnapshot()
-  const l1Fee = try l1FeeUpperBound(BigInt((call.data.length - 2) / 2 + 120))
+  const l1Fee = try l1FeeUpperBound(try integer((call.data.length - 2) / 2 + 120))
   const execution = gas * (fees.baseFee + fees.tip)
   if (eth < value + execution + (l1Fee ?? 0n)) {
     throw fail(
-      "This account holds " + formatUnits(eth, 18) + " ETH. That does not cover " + formatUnits(value, 18) +
-      " ETH plus the estimated network fee of " + formatUnits(execution + (l1Fee ?? 0n), 18) + " ETH."
+      "This account holds " + (try ether(eth)) + " ETH. That does not cover " + (try ether(value)) +
+      " ETH plus the estimated network fee of " + (try ether(execution + (l1Fee ?? 0n))) + " ETH."
     )
   }
   const plan: Plan = { gas, fees, execution, l1Fee, eth }
@@ -415,15 +430,12 @@ export effect function awaitReceipt(hash: string) {
 // Aave V3
 // ---------------------------------------------------------------------------
 
-let aaveAttested = false
 effect function attestAave() {
-  if (aaveAttested) return
   const provider = try readAddress(CONTRACTS.aavePool.address, "ADDRESSES_PROVIDER()", [], "Aave's address provider")
   const pool = try readAddress(CONTRACTS.aaveAddressesProvider.address, "getPool()", [], "Aave's pool")
   if (provider !== CONTRACTS.aaveAddressesProvider.address || pool !== CONTRACTS.aavePool.address) {
     throw fail("The Aave V3 contracts on this RPC do not match the published Base deployment. No rate is shown.")
   }
-  aaveAttested = true
 }
 
 export interface AaveReserve {
@@ -439,17 +451,18 @@ export interface AaveReserve {
 /** `Pool.getReserveData(asset)`, or null when Aave does not list the asset on Base. */
 export effect function aaveReserve(asset: string) {
   try attestAave()
-  const data = words(try staticCall(CONTRACTS.aavePool.address, "getReserveData(address)", [addressWord(asset)]))
+  const output = try staticCall(CONTRACTS.aavePool.address, "getReserveData(address)", [try abiAddress(asset)])
+  const data = try checked(() => words(output))
   if (data.length < 15) throw fail("Aave returned unreadable reserve data. No rate is shown.")
-  const aToken = wordAddress(data[8])
-  const debtToken = wordAddress(data[10])
+  const aToken = try addressResult(data[8])
+  const debtToken = try addressResult(data[10])
   if (aToken === null || debtToken === null) throw fail("Aave returned unreadable reserve data. No rate is shown.")
   if (aToken === ZERO_ADDRESS) return null
   const underlying = try readAddress(aToken, "UNDERLYING_ASSET_ADDRESS()", [], "The aToken's underlying asset")
   if (underlying !== asset) throw fail("Aave's reserve data does not match this asset. No rate is shown.")
   const reserve: AaveReserve = {
-    supplyRate: BigInt("0x" + data[2]),
-    borrowRate: BigInt("0x" + data[4]),
+    supplyRate: try integer("0x" + data[2]),
+    borrowRate: try integer("0x" + data[4]),
     aToken,
     debtToken,
     supplied: try readUint(aToken, "totalSupply()", [], "The supplied total")
@@ -471,11 +484,12 @@ export interface AaveAccount {
 
 export effect function aaveAccount(user: string) {
   try attestAave()
-  const data = words(try staticCall(CONTRACTS.aavePool.address, "getUserAccountData(address)", [addressWord(user)]))
+  const output = try staticCall(CONTRACTS.aavePool.address, "getUserAccountData(address)", [try abiAddress(user)])
+  const data = try checked(() => words(output))
   if (data.length !== 6) throw fail("Aave returned unreadable account data.")
-  const at = (index: number) => BigInt("0x" + (data[index] ?? "0"))
+  const values = try Effect.forEach(data, field => integer("0x" + field))
   const account: AaveAccount = {
-    collateral: at(0), debt: at(1), available: at(2), liquidationThreshold: at(3), ltv: at(4), healthFactor: at(5)
+    collateral: values[0]!, debt: values[1]!, available: values[2]!, liquidationThreshold: values[3]!, ltv: values[4]!, healthFactor: values[5]!
   }
   return account
 }
@@ -486,23 +500,24 @@ export effect function aaveAccount(user: string) {
 
 export const FEE_TIERS: ReadonlyArray<bigint> = [100n, 500n, 3000n, 10000n]
 
-let uniswapAttested = false
 effect function attestUniswap() {
-  if (uniswapAttested) return
   const quoterFactory = try readAddress(CONTRACTS.uniswapQuoterV2.address, "factory()", [], "The quoter's factory")
   const quoterWeth = try readAddress(CONTRACTS.uniswapQuoterV2.address, "WETH9()", [], "The quoter's WETH")
   const positionsFactory = try readAddress(CONTRACTS.uniswapPositions.address, "factory()", [], "The position manager's factory")
   if (quoterFactory !== CONTRACTS.uniswapV3Factory.address || positionsFactory !== CONTRACTS.uniswapV3Factory.address || quoterWeth !== WETH.address) {
     throw fail("The Uniswap v3 contracts on this RPC do not match the published Base deployment. No quote is shown.")
   }
-  uniswapAttested = true
 }
 
 /** The pool of a pair at one fee tier, or null. */
 export effect function poolOf(a: string, b: string, fee: bigint) {
   try attestUniswap()
+  return try lookupPool(a, b, fee)
+}
+
+effect function lookupPool(a: string, b: string, fee: bigint) {
   const pool = try readAddress(
-    CONTRACTS.uniswapV3Factory.address, "getPool(address,address,uint24)", [addressWord(a), addressWord(b), word(fee)], "The pool"
+    CONTRACTS.uniswapV3Factory.address, "getPool(address,address,uint24)", [try abiAddress(a), try abiAddress(b), try abiWord(fee)], "The pool"
   )
   return pool === ZERO_ADDRESS ? null : pool
 }
@@ -518,17 +533,18 @@ export interface PoolQuote {
  * A tier whose pool cannot fill the amount is left out.
  */
 export effect function quoteExactInput(tokenIn: string, tokenOut: string, amountIn: bigint) {
+  try attestUniswap()
   const quotes: PoolQuote[] = []
   for (const fee of FEE_TIERS) {
-    const pool = try poolOf(tokenIn, tokenOut, fee)
+    const pool = try lookupPool(tokenIn, tokenOut, fee)
     if (pool === null) continue
     const output = staticCall(
       CONTRACTS.uniswapQuoterV2.address, "quoteExactInputSingle((address,address,uint256,uint24,uint160))",
-      [addressWord(tokenIn), addressWord(tokenOut), word(amountIn), word(fee), word(0n)]
+      [try abiAddress(tokenIn), try abiAddress(tokenOut), try abiWord(amountIn), try abiWord(fee), try abiWord(0n)]
     ) catch () => "0x"
-    const first = words(output)[0]
+    const first = (try checked(() => words(output)))[0]
     if (first === undefined) continue
-    const amountOut = BigInt("0x" + first)
+    const amountOut = try integer("0x" + first)
     if (amountOut > 0n) quotes.push({ fee, pool, amountOut })
   }
   return quotes
@@ -543,9 +559,10 @@ export interface PoolState {
 
 /** Every pool of the pair with its in-range liquidity and current price. */
 export effect function poolStates(a: string, b: string) {
+  try attestUniswap()
   const states: PoolState[] = []
   for (const fee of FEE_TIERS) {
-    const pool = try poolOf(a, b, fee)
+    const pool = try lookupPool(a, b, fee)
     if (pool === null) continue
     states.push({
       fee, pool,
@@ -558,7 +575,7 @@ export effect function poolStates(a: string, b: string) {
 
 export effect function positionCount(owner: string) {
   try attestUniswap()
-  return try readUint(CONTRACTS.uniswapPositions.address, "balanceOf(address)", [addressWord(owner)], "The position count")
+  return try readUint(CONTRACTS.uniswapPositions.address, "balanceOf(address)", [try abiAddress(owner)], "The position count")
 }
 
 // ---------------------------------------------------------------------------

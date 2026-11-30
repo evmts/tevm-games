@@ -1,3 +1,4 @@
+import { Abi } from "voltaire-effect/primitives"
 import { Unit } from "voltaire-effect/primitives"
 import { request as rpc } from "voltaire-effect/transport"
 
@@ -26,6 +27,13 @@ export effect function readBalance(address: string) {
   if (!/^0x[0-9a-f]{1,64}$/i.test(hex)) throw new WalletIssue({message:"The wallet returned an invalid balance."})
   const wei = try Effect.try(() => BigInt(hex))
   return try Unit.formatEther(wei)
+}
+const usdcBalanceAbi=[{type:"function",name:"balanceOf",stateMutability:"view",inputs:[{name:"owner",type:"address"}],outputs:[{name:"balance",type:"uint256"}]}] as const
+export effect function readUsdcBalance(address:string) {
+  const data = try Abi.encodeFunctionData(usdcBalanceAbi,"balanceOf",[address])
+  const response = try rpc<string>("eth_call",[{to:"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",data},"latest"])
+  if (!/^0x[0-9a-f]{64}$/i.test(response)) throw new WalletIssue({message:"USDC balance unavailable."})
+  return try Unit.formatUnits(try Effect.try(()=>BigInt(response)),6)
 }
 export interface WalletTransaction { readonly to:string; readonly value?:string; readonly data?:string }
 export effect function submitReviewed(tx:WalletTransaction, account:string, stillSelected:()=>boolean) {

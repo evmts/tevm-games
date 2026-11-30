@@ -11,7 +11,7 @@ export function nativeReleaseResponse(path:string,method:string):Response | unde
     return Response.redirect("https://github.com/evmts/tevm-games/releases/download/"+release.tag+nativeDownload.slice(nativeDownload.lastIndexOf("/")),302)
   }
   const info=available
-    ? {available:true,url:nativeDownload,version:release.tag.slice(1),bytes:release.bytes,sha256:release.sha256,platform:"macOS arm64"}
+    ? {available:true,url:nativeDownload,version:release.tag.slice(1),bytes:release.bytes,sha256:release.sha256,platform:"macOS arm64",notarized:release.notarized}
     : {available:false}
   return new Response(method==="HEAD"?null:JSON.stringify(info),{headers:{"cache-control":"no-cache","content-type":"application/json"}})
 }
