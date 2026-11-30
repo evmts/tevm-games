@@ -124,10 +124,10 @@ cmp /tmp/tevm-proof-vector/expected.bin /tmp/tevm-proof-vector/executed/public.b
 
 The fixture compiles a one-piece Takeaway game from Zig, signs its terminal move using the VibeLang client and checks all five ABI words from SP1 independently. This fixture executed in 10,010,057 guest instructions. Keep the guest release profile's full LTO disabled so the SP1 toolchain can lower atomic operations for its single RISC-V hart. For a prebuilt guest, point `TEVM_GAMES_GUEST_ELF` at the audited ELF when building the host. Deploy the matching program verification key with the Base verifier.
 
-To check a generated proof against the real settlement contracts, keep the signed fixture's `expected.bin` and `witness.bin` together and run:
+Run `bun run test:proof` from the repository root to replay the committed signed fixture and verify its Groth16 proof against the settlement contracts. To verify freshly generated output using independently derived public values, run:
 
 ```sh
-node test/proof/verify.mjs /path/to/proof /tmp/tevm-proof-vector/expected.bin
+bun run test:proof /path/to/proof /tmp/tevm-proof-vector/expected.bin
 ```
 
 Foundry deploys the [pinned Succinct verifier](../contracts/proof-test/sp1/README.md) and the arcade settlement contracts in a local EVM with Base's chain ID. It opens both seats, checks the original proof, rejects changed claims and records payment of both fees to the hub.
