@@ -26,3 +26,9 @@ The hub submits its canonical stream head in both settlement modes. A seat may s
 Run `bun run operator` on the operator machine with ARCADE_PUBLIC_NETWORK, ARCADE_RELAY_URL, and ARCADE_OPERATOR_RPC. The last setting points to the private signing RPC for the hub account named by the Base lobby. Keep that endpoint out of the browser, Worker bindings and agent MCP configuration. For ZK tables the same machine needs the SP1 prover described in `prover/README.md`.
 
 The operator discovers funded matches from confirmed Base history and replays each terminal stream from its configured relay. A Smithers settlement flow generates the selected proof, sends the exact settlement transaction from the hub, and checks the recorded commitment on Base. Its journal lives in ARCADE_DATA_DIR. Use `bun run operator --once` to reconcile once. Regular operation also reconciles games that finished while the operator was down.
+
+## Production hostname
+
+Alchemy deploys the production Worker with the `production` stage. Vercel already hosts the authoritative DNS for `tevm.sh`. The `evmts/tevm-games` Vercel project forwards `games.tevm.sh` to the production Worker using the two rewrites in `deploy/domain/vercel.json`. The root needs an explicit rewrite. The second rewrite covers assets, service workers and the relay API. To update the routing, deploy from `deploy/domain` under the `evmts` scope. Normal arcade releases only update the Cloudflare Worker. The `preview` stage is a separate Worker.
+
+Keep paid tables disabled until contract receipts are confirmed, the operator can settle canonical matches, and the onchain fee recipient is verified. Check released proofs against the active canonical Succinct gateway on Base before configuring a ZK lobby. A frozen selector requires an upgrade.

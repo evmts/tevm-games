@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "https://tevm-games-tevmgames-production-5sdkacd3byuqgy6q.willcory10.workers.dev/"
+    },
+    {
+      "source": "/:path*",
+      "destination": "https://tevm-games-tevmgames-production-5sdkacd3byuqgy6q.willcory10.workers.dev/:path*"
+    }
+  ]
+}

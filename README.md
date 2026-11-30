@@ -1,6 +1,6 @@
 # Tevm Games
 
-Play Lines and Takeaway in the [free browser arcade](https://tevm-games-tevmgames-preview-atrigfu7dwsol73w.willcory10.workers.dev/). The Cloudflare preview supports local practice and offline reload. The rules are Zig compiled to WebAssembly. Zig and raylib draw each board from the current state. VibeLang is the default for application logic, including Effect UI, channel replay, lobby access, and Smithers workflows.
+Play Lines and Takeaway at [games.tevm.sh](https://games.tevm.sh/). The arcade supports local practice and offline reload. The rules are Zig compiled to WebAssembly. Zig and raylib draw each board from the current state. VibeLang is the default for application logic, including Effect UI, channel replay, lobby access, and Smithers workflows.
 
 ## Run locally
 
@@ -24,7 +24,7 @@ See `games/takeaway.zig` for a complete game and `games/abi.zig` for the state/m
 
 A Base transaction establishes the game module, seats, hub, verifier, and fee. The second seat opens the channel. Players sign off-chain moves. Both clients and the hub independently check signatures, replay the Zig WASM, and derive the next state from the ordered event log. Rendering, frame timing, and camera state stay local.
 
-The hub submits its canonical stream in both modes. TrustMeBro accepts its claim and ZK additionally verifies the SP1 execution proof. The operator sets prices at deployment. The lobby credits the hub when settlement succeeds. Paid games are tested on local Anvil. The public Cloudflare preview offers free practice. The standalone client runs without a wallet or a network configuration.
+The hub submits its canonical stream in both modes. TrustMeBro accepts its claim and ZK additionally verifies the SP1 execution proof. The operator sets prices at deployment. The lobby credits the hub when settlement succeeds. Paid games are tested on local Anvil. The production site offers free practice until the operator funds the hub and configures a verified Base payout recipient. The standalone client runs without a wallet or a network configuration.
 
 `channel/` holds the reusable replay protocol. `network/` connects it to Base using Tevm Effect and Voltaire Effect. `worker/` serves the Cloudflare relay with one Durable Object per match. `.smithers/flows/` defines the durable agent operations. `prover/` contains the SP1 guest, CPU prover and witness format.
 
