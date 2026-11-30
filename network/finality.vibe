@@ -1,0 +1,28 @@
+import { getBlockByNumber, parseQuantityHex, type ReceiptObject } from "@tevm/effect"
+import { NetworkError } from "./config.vibe"
+
+/** The receipt must belong to the canonical branch covered by Base's safe head. */
+export effect function receiptPhase(receipt: ReceiptObject, safeHeight?: bigint) {
+  let safe = safeHeight
+  if (safe === undefined) {
+    const anchor = try getBlockByNumber("safe")
+    if (anchor === null) return "pending" as const
+    safe = try parseQuantityHex(anchor.number)
+  }
+  const mined = try parseQuantityHex(receipt.blockNumber)
+  if (safe < mined) return "pending" as const
+  const block = try getBlockByNumber(mined)
+  if (block?.hash !== receipt.blockHash) return "orphaned" as const
+  return receipt.status === "0x1" ? "confirmed" as const : "reverted" as const
+}
+
+export effect function confirmReceipt(receipt: ReceiptObject) {
+  for (let attempt = 0; attempt < 450; attempt++) {
+    const phase = try receiptPhase(receipt)
+    if (phase === "confirmed") return
+    if (phase === "reverted") throw new NetworkError({code:"reverted",message:"The transaction reverted on Base."})
+    if (phase === "orphaned") throw new NetworkError({code:"reorg",message:"Base dropped the transaction's block. Check your wallet before retrying."})
+    try sleep("2 seconds")
+  }
+  throw new NetworkError({code:"unconfirmed",message:"Base has not confirmed transaction " + receipt.transactionHash + " yet."})
+}

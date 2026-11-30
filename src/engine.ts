@@ -1,6 +1,7 @@
 import { play } from "./player.vibe"
 import { Layer, ManagedRuntime } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
+import { Eip712Live } from "voltaire-effect/crypto"
 import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
 import runtimeUrl from "../runtime/wasmi.wasm?url"
 import { resultOf, runtimeLayer, stateAfter, type Rules } from "../channel/Rules.vibe"
@@ -14,7 +15,7 @@ export const callEngine = runtimeLayer(runtimeUrl)
 // Effect still records the browser span locally.
 export const browserChainPlatform = Layer.mergeAll(callEngine, FetchHttpClient.layer,
   Layer.succeed(HttpClient.TracerPropagationEnabled,false))
-const runtime = ManagedRuntime.make(Layer.merge(VoltaireAbiCodecLive, callEngine))
+const runtime = ManagedRuntime.make(Layer.mergeAll(VoltaireAbiCodecLive, callEngine,Eip712Live))
 
 export const engine: EnginePort = {
   initial: game => runtime.runPromise(stateAfter(gameRules[game])),

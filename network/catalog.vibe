@@ -36,7 +36,7 @@ export function publicGames(config: NetworkConfig) {
       if (hash !== id) continue
       const record = try readGame(config, table, view.block)
       const published = verifyRules(config, record, view.block) catch () => null
-      if (published) return {...listing(id), runtime: published.rules.runtime}
+      if (published) return {...listing(id), runtime: published.rules.runtime, publication:record.rules}
     }
     throw new NetworkError({code:"publication", message:"No confirmed publication serves this game."})
   }

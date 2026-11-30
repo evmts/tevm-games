@@ -12,10 +12,11 @@ export interface ArchivedMatch {
 
 // The local device remembers the opening it previously confirmed on Base.
 // Verify each signature again before showing a saved match without a connection.
-export effect function replayArchive(id: string, archive: ArchivedMatch, rules: Rules) {
+export effect function replayArchiveFrame(id: string, archive: ArchivedMatch, rules: Rules) {
   const {opening, events} = archive
   const parts = id.split(":")
   if (archive.matchId !== id || parts.length !== 3 || opening.chainId !== 8453 ||
+    !(/^[1-9][0-9]*$/).test(parts[2] ?? "") || (opening.gameId !== undefined && String(opening.gameId) !== parts[2]) ||
     parts[0] !== String(opening.chainId) || parts[1] !== opening.lobby ||
     !Array.isArray(events) || events.length > 16384) {
     throw new InvalidChannelEvent({reason:"invalid saved channel"})
@@ -29,6 +30,11 @@ export effect function replayArchive(id: string, archive: ArchivedMatch, rules: 
     const {move} = try propose(rules,frame,event.seat,event.moveData as Hex)
     frame = try accept(opening,rules,frame,move,signatureOf(event.signature))
   }
-  const stream: MatchStream = {matchId:id,opponentSeated:true,events,opening}
+  return frame
+}
+
+export effect function replayArchive(id: string, archive: ArchivedMatch, rules: Rules) {
+  try replayArchiveFrame(id,archive,rules)
+  const stream: MatchStream = {matchId:id,opponentSeated:true,events:archive.events,opening:archive.opening}
   return stream
 }

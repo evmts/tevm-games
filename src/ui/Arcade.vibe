@@ -103,7 +103,7 @@ export const ArcadeNoDeps = Html.component({
         ? "No charge."
         : `Fee: ${confirm.fee}, charged on Base.`
       const body = confirm.phase === "quoting"
-        ? [h.p.class("muted").children("Getting the fee from the runtime.")]
+        ? [h.p.class("muted").children("Checking the Base fee…")]
         : confirm.phase === "ready"
         ? [
           h.p.class("fee").children(charge),
@@ -243,8 +243,8 @@ export const ArcadeNoDeps = Html.component({
           h.div.class("row").children(press("Try again", "", { kind: "load-endpoint" }))
         ]
         : endpoint.phase === "ready"
-        ? [h.p.class("muted").children("The runtime has not provided an MCP configuration.")]
-        : [h.p.class("muted").children("Loading the endpoint.")]
+        ? [h.a.attr("href", "https://github.com/evmts/tevm-games#run-locally").children("Set up the local arcade")]
+        : [h.p.class("muted").children("Loading MCP configuration…")]
       return [
         h.section.class("block narrow").children(
           h.h1.children("Create a game"),

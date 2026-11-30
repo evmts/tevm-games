@@ -3,6 +3,7 @@ import {
   stringifyJson, waitForTransactionReceipt, type Address, type Hex, type ReceiptObject
 } from "@tevm/effect"
 import { CustomTransport, request as wallet, type Eip1193Provider } from "voltaire-effect/transport"
+import { confirmReceipt, receiptPhase } from "./finality.vibe"
 import { LOBBY_ABI } from "./abi.ts"
 import {
   BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, parseConfig, Proof,
@@ -147,21 +148,6 @@ export function makeClient(
 
   // ------------------------------------------------------------- charges
 
-  // Wait until Base's safe head covers the receipt's block and that block is still canonical.
-  effect function confirm(receipt: ReceiptObject) {
-    const mined = try parseQuantityHex(receipt.blockNumber)
-    for (let attempt = 0; attempt < 450; attempt++) {
-      const safe = try getBlockByNumber("safe")
-      if (safe !== null && (try parseQuantityHex(safe.number)) >= mined) {
-        const block = try getBlockByNumber(mined)
-        if (block?.hash === receipt.blockHash) return
-        throw fail("reorg", "Base dropped the transaction's block. Check your wallet before retrying.")
-      }
-      try sleep("2 seconds")
-    }
-    throw fail("unconfirmed", `Base has not confirmed transaction ${receipt.transactionHash} yet. Your seat appears once it does.`)
-  }
-
   /**
    * Pay `fee` to the lobby with `data`. The wallet opens exactly once, for
    * `eth_sendTransaction`. A wrong wallet chain or a call that would revert fails
@@ -179,8 +165,7 @@ export function makeClient(
     const hash = try wallet<Hex>("eth_sendTransaction", [formatTransactionRequest(transaction)])
     try notify(() => onSubmitted(hash))
     const receipt = try waitForTransactionReceipt(hash, { pollInterval: "2 seconds", maxAttempts: 150 })
-    if (receipt.status !== "0x1") throw fail("reverted", `Transaction ${hash} reverted. No seat was granted.`)
-    try confirm(receipt)
+    try confirmReceipt(receipt)
     return receipt
   }
 
@@ -280,8 +265,10 @@ export function makeClient(
     const confirmed: Hex[] = []
     for (const hash of pending) {
       const receipt = try getTransactionReceipt(hash)
-      if (receipt !== null && receipt.from.toLowerCase() === account && receipt.to?.toLowerCase() === config.lobby &&
-          (try parseQuantityHex(receipt.blockNumber)) <= view.block) confirmed.push(hash)
+      if (receipt !== null && receipt.from.toLowerCase() === account && receipt.to?.toLowerCase() === config.lobby) {
+        const phase = try receiptPhase(receipt,view.block)
+        if (phase === "confirmed" || phase === "reverted") confirmed.push(hash)
+      }
     }
     const result: WalletTables = {seats:grants,authored,credit:feeOf(try readCredit(config,account,view.block)),confirmed}
     return result

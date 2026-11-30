@@ -1,19 +1,16 @@
-import { Effect, Layer, ManagedRuntime } from "effect"
+import { Effect, ManagedRuntime } from "effect"
 import type { Eip1193Provider } from "voltaire-effect/transport"
 import { connectNetwork, makeClient, type NetworkClient } from "../network/client.vibe"
 import { parseConfig, type NetworkConfig } from "../network/config.vibe"
 import { chainLayer, ZERO_ADDRESS } from "../network/lobby.vibe"
 import { fetchRelay } from "../network/platform.ts"
-import { Eip712Live } from "voltaire-effect/crypto"
-import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
 import { replayArchive, type ArchivedMatch } from "../channel/Journal.vibe"
-import { gameRules, callEngine, browserChainPlatform } from "./engine.ts"
+import { gameRules, ruleRuntime, browserChainPlatform } from "./engine.ts"
 import type { ArcadePort } from "./port.ts"
 
 export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
   const platform = browserChainPlatform
   const relay = fetchRelay(import.meta.env.VITE_RELAY_URL || "/api")
-  const offline = ManagedRuntime.make(Layer.mergeAll(callEngine, VoltaireAbiCodecLive, Eip712Live))
   let settings: Promise<NetworkConfig> | undefined
   function config() {
     return settings ??= (async () => {
@@ -81,7 +78,7 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
           if (raw) {
             try {
               const { archive, game } = JSON.parse(raw) as {archive: ArchivedMatch; game: keyof typeof gameRules}
-              const cached = await offline.runPromise(replayArchive(id, archive, gameRules[game]))
+              const cached = await ruleRuntime.runPromise(replayArchive(id, archive, gameRules[game]))
               if (!cancelled) stream(cached)
             } catch { /* A damaged cache is replaced by the confirmed stream. */ }
           }

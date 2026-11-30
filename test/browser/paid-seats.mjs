@@ -104,3 +104,104 @@ export async function verifyPaidSeats({config,call,account}) {
     await rm(data,{recursive:true,force:true})
   }
 }
+
+export async function verifyAuthoredMatch({config,call,accounts,game,authorData,relay}) {
+  const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "@playwright/test")
+  const peerData = await mkdtemp(join(tmpdir(),"arcade-peer-browser-"))
+  const authorHost = await serve(config,authorData,relay)
+  const peerHost = await serve(config,peerData,relay)
+  const browser = await chromium.launch()
+  try {
+    const players = await Promise.all(accounts.map(account=>walletPage(browser,account,call)))
+    const [author,peer] = players
+    const openGame = async (wallet,host) => {
+      await wallet.page.goto(host.url)
+      await wallet.page.locator('a[href="/?game='+game+'"]').click()
+      await wallet.page.getByText("0x000000000000000000",{exact:true}).waitFor()
+    }
+    await openGame(author,authorHost)
+    await openGame(peer,peerHost)
+    assert.equal(await author.page.getByRole("heading",{name:"Lines variant",exact:true}).count(),1)
+    assert.equal(await peer.page.getByRole("heading",{name:"Game "+game.slice(2,10),exact:true}).count(),1)
+    assert.equal(players.some(wallet=>wallet.requests.includes("eth_requestAccounts")),false)
+    const pay = async wallet => {
+      const region = wallet.page.getByRole("region",{name:"Confirm fee",exact:true})
+      await region.getByText(/5 wei/).waitFor()
+      assert.equal(wallet.requests.includes("eth_sendTransaction"),false)
+      await region.getByRole("button",{name:/^Confirm and pay/}).click()
+      await wallet.page.getByRole("region",{name:"Live table",exact:true}).waitFor()
+      assert.equal(wallet.requests.filter(method=>method==="eth_sendTransaction").length,1)
+    }
+    await author.button("Connect wallet").click()
+    await author.button("Open ZK table").click()
+    await author.page.getByRole("alert").filter({hasText:"ZK is unavailable"}).waitFor()
+    assert.equal(author.requests.includes("eth_sendTransaction"),false)
+    await author.button("Open trusted table").click()
+    await pay(author)
+    const tableTitle = await author.page.getByRole("region",{name:"Live table",exact:true}).getByRole("heading").first().innerText()
+    await peer.button("Connect wallet").click()
+    await peer.button("Join "+tableTitle).click()
+    await pay(peer)
+    // Two devices run the same published rules and alternate real typed-data signatures.
+    const moves = [0,3,1,4,2]
+    const cells = new Uint8Array(9)
+    for (const [index,move] of moves.entries()) {
+      const seat = index%2
+      const wallet = players[seat]
+      await wallet.page.getByLabel("Live move bytes (hex)").fill("0x0"+move)
+      await wallet.button("Sign and submit as seat "+seat).click()
+      cells[move] = seat+1
+      const expected = "0x"+Buffer.from(cells).toString("hex")
+      for (const participant of players) {
+        await participant.page.locator("[data-live-state]").filter({hasText:expected}).waitFor()
+      }
+      if (index === 1) {
+        await peer.page.context().setOffline(true)
+        await peer.page.reload()
+        await peer.page.getByText("Offline · signed moves replayed on this device.",{exact:true}).waitFor()
+        await peer.page.locator("[data-live-state]").filter({hasText:expected}).waitFor()
+        assert.equal(await peer.page.getByRole("button",{name:/Sign and submit|Confirm and pay/}).count(),0)
+        await peer.page.context().setOffline(false)
+        await peer.page.reload()
+        await peer.page.getByLabel("Live move bytes (hex)").waitFor()
+      }
+    }
+    assert.equal(author.requests.filter(method=>method==="eth_signTypedData_v4").length,3)
+    assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,2)
+    await peer.page.goto(peerHost.url)
+    await peer.button("Play").click()
+    await peer.button("Find my tables").click()
+    await peer.page.getByRole("link",{name:"Resume",exact:true}).click()
+    await peer.page.locator("[data-live-state]").filter({hasText:"0x010101020200000000"}).waitFor()
+    await peer.page.context().setOffline(true)
+    await peer.page.reload()
+    await peer.page.getByText("Offline · signed moves replayed on this device.",{exact:true}).waitFor()
+    await peer.page.locator("[data-live-state]").filter({hasText:"0x010101020200000000"}).waitFor()
+    await peer.page.getByText("5 signed moves",{exact:true}).waitFor()
+    const journal = await peer.page.evaluate(()=>{
+      const key = Object.keys(localStorage).find(key=>key.startsWith("arcade.authored.journal.v1."))
+      return {key,raw:localStorage.getItem(key)}
+    })
+    for (const damage of ["move","module","truncation"]) {
+      await peer.page.evaluate(({journal,damage})=>{
+        const record = JSON.parse(journal.raw)
+        if (damage === "move") record.archive.events[0].moveData = "0x08"
+        if (damage === "module") record.runtime = record.runtime + "00020179"
+        if (damage === "truncation") record.archive.events.pop()
+        localStorage.setItem(journal.key, JSON.stringify(record))
+      },{journal,damage})
+      await peer.page.reload()
+      await peer.page.getByRole("alert").filter({hasText:"Saved signed moves failed verification."}).waitFor()
+      assert.equal(await peer.page.locator("[data-live-state]").count(),0)
+      assert.equal(await peer.page.getByRole("button",{name:/Sign and submit|Confirm and pay/}).count(),0)
+    }
+    assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,2)
+
+
+  } finally {
+    await browser.close()
+    await authorHost.close()
+    await peerHost.close()
+    await rm(peerData,{recursive:true,force:true})
+  }
+}

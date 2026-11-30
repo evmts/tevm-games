@@ -1,0 +1,265 @@
+import {
+  AbiCodec, ethCall, formatTransactionRequest, getBlockByNumber, getCode, getTransactionReceipt, parseQuantityHex,
+  stringifyJson, waitForTransactionReceipt, type Address, type Hex, type ReceiptObject
+} from "@tevm/effect"
+import { request as wallet } from "voltaire-effect/transport"
+import { confirmReceipt, receiptPhase } from "../network/finality.vibe"
+import { replayArchiveFrame, type ArchivedMatch } from "../channel/Journal.vibe"
+import { LOBBY_ABI } from "../network/abi.ts"
+import { participant } from "../network/agent.vibe"
+import { BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, type NetworkConfig } from "../network/config.vibe"
+import { readGame, uintField } from "../network/lobby.vibe"
+import type { RelayRequest, RelayResponse } from "../network/wire.vibe"
+
+// Paid live tables for any published game module. `game` is always the Keccak-256 of the
+// module bytes. Every lobby and match rule lives in `participant` (network/agent.vibe): this
+// file adds only what a browser seat needs around it, which is the wallet. The wallet signs
+// and pays. No function here takes or holds a private key.
+
+type Send = (request: RelayRequest) => Promise<RelayResponse>
+
+/** One table of this game on confirmed Base state. */
+export interface TableRow {
+  readonly matchId: string
+  readonly label: string
+  /** True while the second seat is free. */
+  readonly open: boolean
+  /** The seat the connected account holds, or -1. */
+  readonly seat: number
+  /** The exact per-seat fee, for example "0.0001 ETH". */
+  readonly fee: string
+  readonly host: string
+}
+
+/** A table as the page shows it. `state` is empty until the signed stream has been verified. */
+export interface TableView {
+  readonly matchId: string
+  /** "waiting" | "opening" | "playing" | "finished" | "settled" | "refunded". */
+  readonly phase: string
+  /** The seat the connected account holds, or -1. */
+  readonly seat: number
+  readonly seat0: string
+  readonly seat1: string
+  /** The canonical state: every relayed move verified against its seat's signature and the module. */
+  readonly state: string
+  readonly turn: number
+  /** 0 running, 1 seat 0 won, 2 seat 1 won, 3 draw. */
+  readonly result: number
+  /** Why the signed state is not shown yet, when it is not. */
+  readonly note: string
+}
+
+export interface SavedTranscript {
+  readonly archive: ArchivedMatch
+  readonly runtime: Hex
+  readonly head: Hex
+  readonly count: number
+}
+
+export effect function offlineTable(game: string, matchId: string, saved: SavedTranscript) {
+  const {archive} = saved
+  if (archive.opening.rulesHash !== game || archive.events.length !== saved.count) throw fail("journal","Saved channel does not match this game.")
+  const frame = try replayArchiveFrame(matchId,archive,{runtime:saved.runtime})
+  if (frame.head !== saved.head) throw fail("journal","Saved channel head does not match its signed moves.")
+  const view: TableView = {matchId,phase:"offline",seat:-1,seat0:archive.opening.seats[0],seat1:archive.opening.seats[1],
+    state:frame.state,turn:frame.turn,result:frame.result,note:""}
+  return view
+}
+export type ChargeRequest =
+  | { readonly kind: "create"; readonly rules: string; readonly proof: 0 | 1 }
+  | { readonly kind: "join"; readonly matchId: string }
+
+/** The exact transaction a fee confirmation describes. The wallet is asked to send these fields and no others. */
+export interface Charge {
+  readonly to: Address
+  readonly data: Hex
+  /** Wei, decimal. */
+  readonly wei: string
+  /** The same amount in ETH, exact. */
+  readonly fee: string
+}
+
+const NONE = "0x0000000000000000000000000000000000000000"
+const MOVE = /^0x(?:[0-9a-fA-F]{2}){0,1024}$/
+const WEI = 1000000000000000000n
+
+const fail = (code: string, message: string) => new NetworkError({ code, message })
+
+/** Wei as an exact ETH amount. No rounding. */
+export function formatFee(wei: bigint): string {
+  const fraction = (wei % WEI).toString().padStart(18, "0").replace(/0+$/, "")
+  return (wei / WEI).toString() + (fraction === "" ? "" : "." + fraction) + " ETH"
+}
+
+function seatOf(seats: readonly [Address, Address], account: Address | null): number {
+  return account === null ? -1 : seats[0] === account ? 0 : seats[1] === account ? 1 : -1
+}
+
+/** Call a UI callback. A callback that throws must not break a payment in flight. */
+effect function notify(call: () => void) {
+  return Effect.try(call) catch () => undefined
+}
+
+/**
+ * The account the wallet shares, lower-case, or `null`. Only `interactive` opens the wallet:
+ * otherwise it reports an account the player already shared with this site.
+ */
+export effect function walletAccount(interactive: boolean) {
+  const accounts = try wallet<ReadonlyArray<unknown>>(interactive ? "eth_requestAccounts" : "eth_accounts")
+  const first = accounts[0]
+  if (typeof first !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(first)) return null
+  return first.toLowerCase() as Address
+}
+
+/**
+ * Tables of one game. Reads need the chain services of `chainLayer`. `pay` and `play` also
+ * need a voltaire-effect `Transport` over the player's EIP-1193 wallet.
+ */
+export function liveTables(config: NetworkConfig, send: Send) {
+  const actions = participant(config, send)
+
+  /** Open and active tables of `game`, the connected account's own first. */
+  effect function discover(game: string, account: Address | null) {
+    const found = try actions.tables(game)
+    const head = try getBlockByNumber("latest")
+    if (!head) throw fail("block", "The current Base block is unavailable.")
+    const now = try parseQuantityHex(head.timestamp)
+    const rows: TableRow[] = []
+    for (const table of found) {
+      const id = try gameIdOf(config, table.matchId)
+      const record = try readGame(config, id, "latest")
+      if (record.status !== 1n && record.status !== 2n) continue
+      const seat = seatOf(record.seats, account)
+      const open = record.status === 1n
+      // Nobody can join after the deadline. The host still sees the table.
+      if (open && seat < 0 && record.joinDeadline < now) continue
+      rows.push({
+        matchId: table.matchId, label: "Table #" + id.toString(), open, seat,
+        fee: formatFee(record.feePerSeat),
+        host: record.seats[0] === NONE ? record.seats[1] : record.seats[0]
+      })
+    }
+    return rows.sort((a, b) => Number(b.seat >= 0) - Number(a.seat >= 0))
+  }
+
+  /**
+   * The charge for opening or joining a table. `participant` loads the module from its
+   * publication and checks it against `game` first, so no fee is quoted for another module.
+   */
+  effect function quote(game: string, account: Address, request: ChargeRequest) {
+    if (request.kind === "join") {
+      const record = try readGame(config, try gameIdOf(config, request.matchId), "latest")
+      if (record.seats.includes(account)) throw fail("lobby", "This wallet already holds a seat at this table.")
+      const joining = try actions.join(game, request.matchId)
+      const wei = try parseQuantityHex(joining.value as Hex)
+      const charge: Charge = { to: joining.to, data: joining.data, wei: wei.toString(), fee: formatFee(wei) }
+      return charge
+    }
+    const opening = try actions.create(game, request.rules as Address, request.proof)
+    const wei = try parseQuantityHex(opening.value as Hex)
+    const charge: Charge = { to: opening.to, data: opening.data, wei: wei.toString(), fee: formatFee(wei) }
+    return charge
+  }
+
+  effect function created(receipt: ReceiptObject) {
+    const codec = try AbiCodec
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== config.lobby) continue
+      const event = try codec.decodeEventLog(LOBBY_ABI, log)
+      if (event.eventName === "GameCreated") return matchIdOf(config, try uintField(event.args, "id"))
+    }
+    throw fail("receipt", "Transaction " + receipt.transactionHash + " emitted no GameCreated event.")
+  }
+
+  effect function sameAccount(account: Address) {
+    if ((try walletAccount(false)) !== account) throw fail("wallet", "The wallet switched accounts. Connect it again.")
+  }
+
+  /**
+   * Pay the charge the player confirmed. The charge is quoted again first and must equal
+   * `shown` exactly, so the wallet never sees a transaction the page did not display. The
+   * wallet opens once, for `eth_sendTransaction`. A wrong chain, another account or a call
+   * that would revert fails before that prompt. Returns the table's match ID.
+   */
+  effect function pay(
+    game: string, account: Address, request: ChargeRequest, shown: Charge, onSubmitted: (hash: Hex) => void
+  ) {
+    const fresh = try quote(game, account, request)
+    if (fresh.to !== shown.to || fresh.data !== shown.data || fresh.wei !== shown.wei) {
+      throw fail("quote", "The charge changed since it was shown. Request the fee again. Nothing was sent.")
+    }
+    const chain = try parseQuantityHex(try wallet<string>("eth_chainId"))
+    if (chain !== BASE_ID) throw fail("wrong-chain", "Your wallet is on chain " + chain + ". Switch it to Base (" + BASE + ") and try again.")
+    try sameAccount(account)
+    const code = try getCode(account)
+    if (code !== "0x" && !/^0xef0100[0-9a-f]{40}$/i.test(code)) {
+      throw fail("wallet", "Use a wallet whose signing key controls the seat address.")
+    }
+    const transaction = { from: account, to: shown.to, value: try Effect.try(() => BigInt(shown.wei)), data: shown.data }
+    try ethCall(transaction)
+    const hash = try wallet<Hex>("eth_sendTransaction", [formatTransactionRequest(transaction)])
+    try notify(() => onSubmitted(hash))
+    const receipt = try waitForTransactionReceipt(hash, { pollInterval: "2 seconds", maxAttempts: 150 })
+    try confirmReceipt(receipt)
+    if (request.kind === "join") return request.matchId
+    return try created(receipt)
+  }
+
+  /** Whether a submitted charge is still waiting, for a page that reloaded before it confirmed. */
+  effect function chargeStatus(hash: Hex) {
+    const receipt = try getTransactionReceipt(hash)
+    if (receipt === null) return "pending" as const
+    const phase = try receiptPhase(receipt)
+    return phase === "orphaned" ? "pending" as const : phase
+  }
+
+  /**
+   * One reading of a table. The lobby record says who sits where and whether the table is
+   * open, active or closed. The state comes from `participant.observe`, which verifies the
+   * opening against Base and every relayed move against its seat's signature and the module.
+   */
+  effect function table(game: string, matchId: string, account: Address | null) {
+    const record = try readGame(config, try gameIdOf(config, matchId), "latest")
+    if (record.status === 0n || record.rulesCodeHash !== game) throw fail("match", "This table does not belong to this game.")
+    const seats = { matchId, seat: seatOf(record.seats, account), seat0: record.seats[0], seat1: record.seats[1] }
+    if (record.status === 1n) {
+      const waiting: TableView = { ...seats, phase: "waiting", state: "", turn: 0, result: 0, note: "" }
+      return {view:waiting,transcript:null}
+    }
+    const closed = record.status === 3n ? "settled" : record.status === 4n ? "refunded" : ""
+    const seen = actions.transcript(game, matchId) catch (cause) => describe(cause).message
+    if (typeof seen === "string") {
+      // An active table is unreadable until Base's safe head covers its opening, and while the hub is away.
+      const unread: TableView = {
+        ...seats, phase: closed === "" ? "opening" : closed, state: "", turn: 0, result: 0,
+        note: closed === "refunded" ? "" : seen
+      }
+      return {view:unread,transcript:null}
+    }
+    const view: TableView = {
+      ...seats, phase: closed !== "" ? closed : seen.frame.result !== 0 ? "finished" : "playing",
+      state: seen.frame.state, turn: seen.frame.turn, result: seen.frame.result, note: ""
+    }
+    const transcript: SavedTranscript = {archive:seen.archive,runtime:seen.runtime,head:seen.frame.head,count:seen.frame.turn}
+    return {view,transcript}
+  }
+
+  /**
+   * Sign and submit one move as the seated account. The wallet opens once, for
+   * `eth_signTypedData_v4`. `participant.submit` verifies the signature against the seat
+   * before the hub sees it, so a move signed by another account is never relayed.
+   */
+  effect function play(game: string, matchId: string, account: Address, input: string) {
+    if (!MOVE.test(input)) throw fail("move", "Enter the move as hex bytes, for example 0x02.")
+    const record = try readGame(config, try gameIdOf(config, matchId), "latest")
+    const seat = seatOf(record.seats, account)
+    if (record.status !== 2n || seat < 0) throw fail("move", "This wallet holds no seat at an active table of this game.")
+    try sameAccount(account)
+    const prepared = try actions.prepare(game, matchId, seat, input.toLowerCase() as Hex)
+    const signature = try wallet<string>("eth_signTypedData_v4", [account, try stringifyJson(prepared.typedData)])
+    try actions.submit(game, matchId, { ...prepared.move, signature })
+    return try table(game, matchId, account)
+  }
+
+  return { discover, quote, pay, chargeStatus, table, play }
+}

@@ -1,0 +1,321 @@
+import { Command, Component, UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Button } from "@effect/ui-kit"
+import { liveBridge } from "../authoredLive.ts"
+
+// Paid live tables on Base for the game named by `?game=`. The page finds tables without a
+// wallet. The wallet opens only after a press: to connect, to pay a fee the page has shown,
+// and to sign a move. Offline, the section says so and local practice above it keeps working.
+
+schema TableRow { matchId: string; label: string; open: boolean; seat: number; fee: string; host: string }
+schema TableView {
+  matchId: string; phase: string; seat: number; seat0: string; seat1: string
+  state: string; turn: number; result: number; note: string
+}
+schema ChargeView { kind: string; subject: string; fee: string; wei: string; to: string }
+schema Overview { account: string; publication: string; tables: ReadonlyArray<TableRow>; pending: string; matchId: string }
+
+const AuthoredLiveModel = Schema.Struct({
+  /** "loading" | "offline" | "ready". */
+  phase: Schema.String,
+  busy: Schema.Boolean,
+  account: Schema.String,
+  tables: Schema.Array(TableRow),
+  pending: Schema.String,
+  creating: Schema.Boolean,
+  createKind: Schema.String,
+  rules: Schema.String,
+  charge: Schema.NullOr(ChargeView),
+  paying: Schema.Boolean,
+  matchId: Schema.String,
+  table: Schema.NullOr(TableView),
+  data: Schema.String,
+  signing: Schema.Boolean,
+  /** Why the open table could not be read. Cleared by the next reading. */
+  fault: Schema.String,
+  error: Schema.String
+})
+
+const AuthoredLiveMessage = UiSchema.TaggedEnum({
+  SucceededLoadTables: { overview: Overview },
+  FailedLoadTables: { reason: Schema.String },
+  ClickedRefresh: {},
+  ClickedConnect: {},
+  ClickedOpenTable: { kind:Schema.String },
+  UpdatedRules: { rules: Schema.String },
+  ClickedQuoteOpen: {},
+  ClickedJoin: { matchId: Schema.String },
+  SucceededQuoteFee: { charge: ChargeView },
+  FailedCharge: { reason: Schema.String },
+  ClickedPay: {},
+  ClickedCancel: {},
+  SucceededPayFee: { matchId: Schema.String },
+  ClickedTable: { matchId: Schema.String },
+  ClickedLeave: {},
+  SucceededReadTable: { table: TableView },
+  FailedReadTable: { matchId: Schema.String, reason: Schema.String },
+  UpdatedMove: { data: Schema.String },
+  ClickedSign: {},
+  SucceededSignMove: { table: TableView },
+  FailedSignMove: { reason: Schema.String }
+})
+type AuthoredLiveMessage = typeof AuthoredLiveMessage.Type
+const Msg = AuthoredLiveMessage
+
+const reasonOf = (cause: unknown) => cause instanceof Error && cause.message !== "" ? cause.message : "The request failed."
+
+// A running table is read often. One that waits on Base or on settlement is read less often.
+function paceOf(phase: string): number {
+  return phase === "playing" ? 2000 : phase === "finished" ? 6000 : 4000
+}
+const closedPhase = (phase: string) => phase === "settled" || phase === "refunded"
+
+class LoadTables extends Command.Service<LoadTables>()("arcade/LoadTables", {
+  args: { action: Schema.String }, success: AuthoredLiveMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ action }) => {
+    return try Effect.tryPromise({ try: async () => liveBridge().overview(action), catch: reasonOf })
+      .pipe(Effect.map(overview => Msg.SucceededLoadTables({ overview })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedLoadTables({ reason }))))
+  })
+}
+class QuoteFee extends Command.Service<QuoteFee>()("arcade/QuoteFee", {
+  args: { kind: Schema.String, subject: Schema.String }, success: AuthoredLiveMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ kind, subject }) => {
+    return try Effect.tryPromise({ try: async () => liveBridge().quote(kind, subject), catch: reasonOf })
+      .pipe(Effect.map(charge => Msg.SucceededQuoteFee({ charge })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedCharge({ reason }))))
+  })
+}
+class PayFee extends Command.Service<PayFee>()("arcade/PayFee", {
+  args: { wei: Schema.String }, success: AuthoredLiveMessage, mode: "queue"
+}) {
+  static readonly layer = this.toLayer(effect ({ wei }) => {
+    return try Effect.tryPromise({ try: async () => liveBridge().pay(wei), catch: reasonOf })
+      .pipe(Effect.map(matchId => Msg.SucceededPayFee({ matchId })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedCharge({ reason }))))
+  })
+}
+class ReadTable extends Command.Service<ReadTable>()("arcade/ReadTable", {
+  args: { matchId: Schema.String, wait: Schema.Number }, success: AuthoredLiveMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ matchId, wait }) => {
+    return try Effect.tryPromise({ try: async () => liveBridge().table(matchId, wait), catch: reasonOf })
+      .pipe(Effect.map(table => Msg.SucceededReadTable({ table })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedReadTable({ matchId, reason }))))
+  })
+}
+class SignMove extends Command.Service<SignMove>()("arcade/SignMove", {
+  args: { matchId: Schema.String, data: Schema.String }, success: AuthoredLiveMessage, mode: "queue"
+}) {
+  static readonly layer = this.toLayer(effect ({ matchId, data }) => {
+    return try Effect.tryPromise({ try: async () => liveBridge().move(matchId, data), catch: reasonOf })
+      .pipe(Effect.map(table => Msg.SucceededSignMove({ table })),
+        Effect.catch(reason => Effect.succeed(Msg.FailedSignMove({ reason }))))
+  })
+}
+
+export const AuthoredLiveNoDeps = Html.component({
+  name: "AuthoredLive", model: AuthoredLiveModel, message: AuthoredLiveMessage, restore: false
+}).make({
+  init: ($) => $.set({
+    phase: "loading", busy: true, account: "", tables: [], pending: "", creating: false, createKind:"create", rules: "",
+    charge: null, paying: false, matchId: "", table: null, data: "0x", signing: false, fault: "", error: ""
+  }).run(LoadTables.make({ action: "refresh" })),
+  update: {
+    SucceededLoadTables: ($, { overview }) => {
+      const next = $.evolve({
+        phase: "ready", busy: false, account: overview.account, tables: () => overview.tables, pending: overview.pending,
+        rules: $.model.rules || overview.publication
+      })
+      // A reload returns to the table this device had open.
+      return $.model.matchId === "" && overview.matchId !== ""
+        ? next.evolve({ matchId: overview.matchId }).run(ReadTable.make({ matchId: overview.matchId, wait: 0 }))
+        : next
+    },
+    FailedLoadTables: ($, { reason }) =>
+      // A reload that follows a failed charge keeps the charge's reason on screen.
+      $.evolve({ phase: $.model.phase === "ready" ? "ready" : "offline", busy: false, error: $.model.error === "" ? reason : $.model.error }),
+    ClickedRefresh: ($) => $.evolve({ busy: true, error: "" }).run(LoadTables.make({ action: "refresh" })),
+    ClickedConnect: ($) => $.evolve({ busy: true, error: "" }).run(LoadTables.make({ action: "connect" })),
+    ClickedOpenTable: ($,{kind}) => $.model.rules
+      ? $.evolve({busy:true,createKind:kind,charge:null,error:""}).run(QuoteFee.make({kind,subject:$.model.rules}))
+      : $.evolve({ creating: true, createKind:kind, charge: null, error: "" }),
+    UpdatedRules: ($, { rules }) => $.evolve({ rules }),
+    ClickedQuoteOpen: ($) => $.evolve({ busy: true, charge: null, error: "" })
+      .run(QuoteFee.make({ kind: $.model.createKind, subject: $.model.rules.trim() })),
+    ClickedJoin: ($, { matchId }) => $.evolve({ busy: true, creating: false, charge: null, error: "" })
+      .run(QuoteFee.make({ kind: "join", subject: matchId })),
+    SucceededQuoteFee: ($, { charge }) => $.evolve({ busy: false, charge: () => charge }),
+    // A failed payment may still have reached Base. The reload shows it as pending.
+    FailedCharge: ($, { reason }) => $.evolve({ busy: true, paying: false, charge: null, error: reason })
+      .run(LoadTables.make({ action: "refresh" })),
+    ClickedPay: ($) => {
+      const charge = $.model.charge
+      return charge === null || $.model.paying
+        ? $.model
+        : $.evolve({ paying: true, error: "" }).run(PayFee.make({ wei: charge.wei }))
+    },
+    ClickedCancel: ($) => $.evolve({ creating: false, charge: null, error: "" }),
+    SucceededPayFee: ($, { matchId }) =>
+      $.evolve({ paying: false, creating: false, charge: null, pending: "", matchId, table: null, data: "0x", fault: "", error: "" })
+        .run(ReadTable.make({ matchId, wait: 0 })),
+    ClickedTable: ($, { matchId }) =>
+      $.evolve({ matchId, table: null, creating: false, charge: null, data: "0x", fault: "", error: "" })
+        .run(ReadTable.make({ matchId, wait: 0 })),
+    ClickedLeave: ($) => $.evolve({ matchId: "", table: null, busy: true, signing: false, fault: "", error: "" })
+      .run(LoadTables.make({ action: "leave" })),
+    SucceededReadTable: ($, { table }) => {
+      if (table.matchId !== $.model.matchId) return $.model
+      const next = $.evolve({ table: () => table, fault: "" })
+      // A settled or refunded table never changes again.
+      return closedPhase(table.phase)
+        ? next
+        : next.run(ReadTable.make({ matchId: table.matchId, wait: paceOf(table.phase) }))
+    },
+    // Reconnect: keep the last verified state on screen and read again.
+    FailedReadTable: ($, { matchId, reason }) =>
+      matchId !== $.model.matchId
+        ? $.model
+        : $.evolve({ fault: reason }).run(ReadTable.make({ matchId, wait: 5000 })),
+    UpdatedMove: ($, { data }) => $.evolve({ data }),
+    ClickedSign: ($) =>
+      $.model.signing || $.model.matchId === ""
+        ? $.model
+        : $.evolve({ signing: true, error: "" }).run(SignMove.make({ matchId: $.model.matchId, data: $.model.data })),
+    SucceededSignMove: ($, { table }) =>
+      table.matchId !== $.model.matchId
+        ? $.evolve({ signing: false })
+        : $.evolve({ signing: false, table: () => table, data: "0x", fault: "" }),
+    FailedSignMove: ($, { reason }) => $.evolve({ signing: false, error: reason })
+  },
+  view: (h, m) => {
+    const press = (label: string, message: AuthoredLiveMessage, disabled: boolean, tone: string) =>
+      Button(h, { onPress: message, props: { disabled } }).class(tone).children(label)
+    const alert = (text: string) => text === "" ? [] : [h.p.class("error").attr("role", "alert").children(text)]
+    const connect = () => press("Connect wallet", Msg.ClickedConnect(), m.busy, "btn")
+
+    if (m.phase === "loading") {
+      return h.section.class("card").attr("aria-label", "Live tables").children(
+        h.p.class("muted").children("Looking for live tables on Base.")
+      )
+    }
+    if (m.phase === "offline") {
+      return h.section.class("card").attr("aria-label", "Live tables").children(
+        h.p.class("muted").children("Live tables on Base are unavailable. " + m.error),
+        h.div.class("row").children(press("Look again", Msg.ClickedRefresh(), m.busy, "btn btn-quiet"))
+      )
+    }
+
+    // ---- One table --------------------------------------------------------
+    if (m.matchId !== "") {
+      const table = m.table
+      const seat = table === null ? -1 : table.seat
+      const status = table === null ? "Reading the table from Base."
+        : table.phase === "offline" ? "Offline · signed moves replayed on this device."
+        : table.phase === "waiting" ? "Waiting for a second player to join."
+        : table.phase === "opening" ? "Base is confirming this table. " + table.note
+        : table.phase === "playing" ? (seat < 0 ? "Live. You are watching." : "Live. Sign a move when it is your turn.")
+        : table.phase === "finished" ? "Finished. The hub settles the result on Base."
+        : table.phase === "settled" ? "Closed. This table is settled on Base."
+        : "Closed. This table was refunded."
+      const outcome = table === null || table.result === 0 ? []
+        : [h.p.children(table.result === 3 ? "Draw" : "Seat " + (table.result - 1) + " won")]
+      const position = table === null || table.state === "" ? [] : [
+        h.h3.children("Signed state"),
+        h.code.attr("data-live-state", "").children(table.state),
+        h.p.class("muted").children(table.turn + " signed moves"),
+        ...outcome
+      ]
+      const seats = table === null ? [] : [
+        h.p.class("muted").children("Seat 0 · " + table.seat0),
+        h.p.class("muted").children("Seat 1 · " + table.seat1)
+      ]
+      const move = table === null || table.phase !== "playing" ? []
+        : seat >= 0 ? [
+          h.label.children("Live move bytes (hex)", h.input.value(m.data).on("input", ({ value }) => Msg.UpdatedMove({ data: value }))),
+          h.div.class("row").children(
+            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign(), m.signing, "btn btn-primary")
+          )
+        ]
+        : m.account === "" ? [h.div.class("row").children(connect())]
+        : []
+      return h.section.class("card").attr("aria-label", "Live table").attr("aria-live", "polite").children(
+        h.h2.children("Table #" + (m.matchId.split(":")[2] ?? "")),
+        h.p.children(h.span.class("chip").children(seat < 0 ? "Watching" : "Seat " + seat)),
+        h.p.class("status").attr("role", "status").children(status),
+        ...position,
+        ...seats,
+        ...move,
+        ...alert(m.fault),
+        ...alert(m.error),
+        h.div.class("row").children(press("Leave table", Msg.ClickedLeave(), false, "btn btn-quiet"))
+      )
+    }
+
+    // ---- Tables of this game ---------------------------------------------
+    const connected = m.account !== ""
+    const locked = m.busy || m.paying || m.pending !== ""
+    const rows = m.tables.length === 0
+      ? [h.p.class("muted").children("No tables for this game on Base yet.")]
+      : [h.ul.class("lobbies").children(...m.tables.map(row =>
+        h.li.class("lobby").children(
+          h.div.class("lobby-main").children(
+            h.p.class("lobby-game").children(row.label + (row.seat >= 0 ? " · your seat " + row.seat : row.open ? " · open" : " · in play")),
+            h.p.class("muted").children("Hosted by " + row.host)
+          ),
+          h.p.class("lobby-fee").children(row.fee + " per seat on Base"),
+          ...(row.seat >= 0
+            ? [press("Resume " + row.label, Msg.ClickedTable({ matchId: row.matchId }), locked, "btn")]
+            : row.open
+            ? (connected ? [press("Join " + row.label, Msg.ClickedJoin({ matchId: row.matchId }), locked, "btn")] : [])
+            : [press("Watch " + row.label, Msg.ClickedTable({ matchId: row.matchId }), locked, "btn")])
+        )
+      ))]
+    const opening = !m.creating ? [] : [
+      h.label.children("WasmGame publication address",
+        h.input.value(m.rules).attr("placeholder", "0x…").on("input", ({ value }) => Msg.UpdatedRules({ rules: value }))),
+      h.p.class("muted").children("The contract that publishes this game's module on Base. Its module is checked against this game before any fee is quoted."),
+      h.div.class("row").children(
+        press("Get the fee", Msg.ClickedQuoteOpen(), locked, "btn"),
+        press("Cancel", Msg.ClickedCancel(), m.paying, "btn btn-quiet")
+      )
+    ]
+    const charge = m.charge
+    const confirm = charge === null ? [] : [
+      h.section.class("card confirm").attr("aria-label", "Confirm fee").attr("aria-live", "polite").children(
+        h.h3.children(charge.kind === "join" ? "Join this table" : charge.kind === "create-zk" ? "Open a ZK table" : "Open a trusted table"),
+        h.p.class("fee").children("Fee: " + charge.fee + " (" + charge.wei + " wei), paid on Base to lobby " + charge.to + "."),
+        h.p.class("muted").children("Your wallet also charges Base network gas. The fee is refunded if no second player joins or the table is never settled."),
+        ...(m.paying
+          ? [h.p.children(h.span.class("chip chip-pending").children("Pending"), " Confirm in your wallet, then wait for Base.")]
+          : [h.div.class("row").children(
+            press("Confirm and pay " + charge.fee, Msg.ClickedPay(), false, "btn btn-primary"),
+            press("Cancel", Msg.ClickedCancel(), false, "btn btn-quiet")
+          )])
+      )
+    ]
+    return h.section.class("card").attr("aria-label", "Live tables").children(
+      h.h2.children("Live tables on Base"),
+      h.p.class("muted").children(connected ? "Wallet " + m.account : "Connect a wallet to join or open a table. Watching needs none."),
+      ...(m.pending === "" ? [] : [h.p.class("code").children("Pending on Base · " + m.pending)]),
+      ...rows,
+      h.div.class("row").children(
+        ...(connected ? [] : [connect()]),
+        ...(connected && !m.creating && charge === null ? [
+          press("Open trusted table", Msg.ClickedOpenTable({kind:"create"}), locked, "btn"),
+          press("Open ZK table", Msg.ClickedOpenTable({kind:"create-zk"}), locked, "btn")
+        ] : []),
+        press(m.busy ? "Refreshing" : "Refresh tables", Msg.ClickedRefresh(), locked, "btn btn-quiet")
+      ),
+      ...opening,
+      ...confirm,
+      ...alert(m.error)
+    )
+  }
+})
+
+export const AuthoredLive = AuthoredLiveNoDeps.pipe(Component.provide(
+  Layer.mergeAll(LoadTables.layer, QuoteFee.layer, PayFee.layer, ReadTable.layer, SignMove.layer)
+))

@@ -1,3 +1,4 @@
+import type { ArchivedMatch } from "../channel/Journal.vibe"
 import { AbiCodec, type Address, parseJson, stringifyJson, type Hex } from "@tevm/effect"
 import { accept, moveMessage, propose } from "../channel/Channel.vibe"
 import { LOBBY_ABI, MAX_PUBLISHED_WASM_BYTES, WASM_GAME_ABI, WASM_GAME_BYTECODE } from "./abi.ts"
@@ -71,6 +72,13 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
   effect function observe(game: string, matchId: string) {
     const { opened, frame } = try inspect(game, matchId)
     return { opening: opened.opening, frame }
+  }
+  effect function transcript(game: string, matchId: string) {
+    const {opened,frame,events} = try inspect(game,matchId)
+    const archive: ArchivedMatch = {matchId,opening:opened.opening,events:events.map((event,seq) => ({
+      seq,seat:event.seat,moveData:event.data,signature:event.signature,signer:opened.opening.seats[event.seat]
+    }))}
+    return {frame,archive,runtime:opened.rules.runtime}
   }
   effect function prepare(game: string, matchId: string, seat: number, data: Hex) {
     const {opened, frame} = try inspect(game, matchId)
@@ -153,5 +161,5 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
     }
     return found
   }
-  return {observe, prepare, submit, witness, settlement, create, join, tables}
+  return {observe, transcript, prepare, submit, witness, settlement, create, join, tables}
 }

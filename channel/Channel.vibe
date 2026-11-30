@@ -5,6 +5,8 @@ import { resultOf, stateAfter, type Rules } from "./Rules.vibe"
 
 /** Taken from a confirmed ChannelOpened event and the lobby record at that block. */
 export interface Opening {
+  /** Present on freshly verified Base openings. Earlier saved channels omitted this field. */
+  readonly gameId?: string | number
   readonly chainId: number
   readonly lobby: Address
   readonly openingHash: Hex

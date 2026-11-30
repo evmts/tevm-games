@@ -443,6 +443,7 @@ export effect function verifyOpening(config: NetworkConfig, view: LobbyView, id:
   if (record.seats[0] !== entry.opened.seats[0] || record.seats[1] !== entry.opened.seats[1]) throw mismatch("seats differ from the ChannelOpened event")
 
   const opening: Opening = {
+    gameId:id.toString(),
     chainId: BASE,
     lobby: config.lobby,
     openingHash,

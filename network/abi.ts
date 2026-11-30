@@ -44,6 +44,10 @@ export const MAX_WASM_BYTES = 65536
  * minus the size of the creation code and the ABI framing.
  */
 export const MAX_PUBLISHED_WASM_BYTES = 49150
+// The two constructor arguments use three ABI words plus the module padded to a full word.
+const publisherBytes = WASM_GAME_BYTECODE ? (WASM_GAME_BYTECODE.length - 2) / 2 : 49152
+export const MAX_SINGLE_TX_GAME_BYTES = Math.max(0, Math.min(MAX_PUBLISHED_WASM_BYTES,
+  32 * Math.floor((49152 - publisherBytes - 96) / 32)))
 
 /**
  * Argument lists of the three `abi.encode` calls in `GameLobby._openingHash`.

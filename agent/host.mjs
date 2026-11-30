@@ -11,6 +11,7 @@ import { extname, isAbsolute, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Effect, Layer, Logger, ManagedRuntime } from "effect"
 import { publishGame } from "../network/agent.vibe"
+import { MAX_SINGLE_TX_GAME_BYTES } from "../network/abi.ts"
 import { parseWire } from "../network/wire.vibe"
 import { AbiCodec } from "@tevm/effect"
 import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
@@ -37,7 +38,7 @@ const moduleOf = game => typeof game === "string" ? game : game.runtime
 const titled = key => key.slice(0, 1).toUpperCase() + key.slice(1)
 
 export const guide = `A game is one WebAssembly module, written in Zig. It has no imports, exactly 2 pages
-of memory, and is at most ${MAX_MODULE} bytes. Every call runs in a fresh instance with a fixed fuel budget, so the
+of memory. The interpreter accepts ${MAX_MODULE} bytes and a single Base publication fits ${MAX_SINGLE_TX_GAME_BYTES} bytes. Every call runs in a fresh instance with a fixed fuel budget, so the
 module must be deterministic and keep nothing between calls. It exports five functions, all i32:
 
   game_abi() -> 1

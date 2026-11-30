@@ -271,6 +271,9 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   assert.equal(await scoped.call("match/submit",{game:custom,matchId:table.matchId,event:{...draft.move,signature}}),"Recorded.")
   assert.equal((await scoped.call("match/observe",{game:custom,matchId:table.matchId})).frame.turn,1)
   assert.deepEqual(await p1.seats(),[])
+  assert.deepEqual((await p1.lobbies.recover([])).authored,[
+    {matchId:table.matchId,gameId:custom,seat:0,refundable:false}
+  ])
 
   // A publication whose initial state hash its module does not reproduce. The lobby cannot
   // tell, because it runs nothing. Every client can, and refuses before any fee is paid.
@@ -323,7 +326,9 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   assert.equal((await guest.lobbies.recover([])).credit.amount,"5")
   if (process.env.ARCADE_BROWSER_SEATS === "1") {
     t.diagnostic("Recovering paid seats in Chromium across a pending charge and reload")
-    const { verifyPaidSeats } = await import("./browser/paid-seats.mjs")
+    const { verifyPaidSeats, verifyAuthoredMatch } = await import("./browser/paid-seats.mjs")
     await verifyPaidSeats({config,call,account:accounts[6]})
+    await verifyAuthoredMatch({config,call,accounts:[accounts[7],accounts[8]],game:custom,
+      authorData:directory,relay:process.env.ARCADE_RELAY_URL})
   }
 })

@@ -2,6 +2,7 @@ import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Button } from "@effect/ui-kit"
 import { currentPractice } from "../authoredPractice.ts"
+import { AuthoredLive } from "./AuthoredLive.vibe"
 
 schema GameView { name: string; state: string; result: number; turns: number; config: string }
 schema Model { game: GameView; data: string; busy: boolean; error: string }
@@ -32,6 +33,8 @@ export const Authored = Html.component({ name: "AuthoredGame", model: Model, mes
       h.div.class("row").children(...[0,1].map(seat => Button(h, { onPress: Msg.Move({ seat }), props: { disabled: m.busy } })
         .class("btn").children("Play as seat " + seat)))] : [h.p.children(m.game.result === 3 ? "Draw" : "Seat " + (m.game.result - 1) + " won")]),
     ...(m.error ? [h.p.attr("role", "alert").children(m.error)] : []),
+    // Paid tables on Base for the same module. Offline it only says so; practice above needs no network.
+    AuthoredLive(h, {}),
     ...(m.game.config ? [h.details.children(h.summary.children("Connect an agent to this game"), h.pre.class("code").children(m.game.config))] : [])
   )
 }).pipe(Component.provide(Play.layer))
