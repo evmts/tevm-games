@@ -1,5 +1,6 @@
 import type { Hex } from "@tevm/effect"
 import { moduleId } from "./player.vibe"
+import { projectBoard } from "./presentation.vibe"
 import { ruleRuntime } from "./engine.ts"
 import { stateAfter, resultOf, type Rules } from "../channel/Rules.vibe"
 import { mcpConfiguration, readAuthored } from "./localCatalog.ts"
@@ -27,7 +28,11 @@ async function agentConfiguration(id: string) {
   return fresh ?? stored(CONFIG_KEY + id) ?? ""
 }
 
-export interface PracticeView { name: string; state: string; result: number; turns: number; config: string }
+// A scene is one to 128 records of eight bytes.
+const scenePattern = /^0x(?:[0-9a-fA-F]{16}){1,128}$/
+
+/** `scene` is the board the module projects from `state`, or "" when it projects none. */
+export interface PracticeView { name: string; state: string; scene: string; result: number; turns: number; config: string }
 export async function practiceSession(id: string) {
   const artifact = await readAuthored(id)
   const rules: Rules = { runtime: artifact.runtime }
@@ -41,7 +46,13 @@ export async function practiceSession(id: string) {
   let state = await ruleRuntime.runPromise(stateAfter(rules))
   for (const move of moves) state = await ruleRuntime.runPromise(stateAfter(rules, { state, ...move }))
   let result = await ruleRuntime.runPromise(resultOf(rules,state))
-  const view = (): PracticeView => ({ name: artifact.name, state, result, turns: moves.length, config })
+  // The board is optional. A module without one, or one whose view fails, plays through the hex field.
+  const project = async (of: Hex): Promise<string> => {
+    const scene = await ruleRuntime.runPromise(projectBoard(rules.runtime, of)).catch(() => null)
+    return scene !== null && scenePattern.test(scene) ? scene : ""
+  }
+  let scene = await project(state)
+  const view = (): PracticeView => ({ name: artifact.name, state, scene, result, turns: moves.length, config })
   return {
     view,
     async play(seat: number, input: string) {
@@ -49,9 +60,11 @@ export async function practiceSession(id: string) {
       const move = { seat, data: input.toLowerCase() as Hex }
       const next = await ruleRuntime.runPromise(stateAfter(rules, { state, ...move }))
       const outcome = await ruleRuntime.runPromise(resultOf(rules,next))
+      const board = await project(next)
       store(key, JSON.stringify([...moves,move]))
       moves.push(move)
       state = next
+      scene = board
       result = outcome
       return view()
     }

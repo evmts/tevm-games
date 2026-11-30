@@ -13,13 +13,22 @@
 //!   stage_palette(board, line, seat0, seat1, accent)      0xRRGGBB each
 //!   stage_lines(cells, options, now, animate)             2 bits per cell
 //!   stage_takeaway(remaining, total, options, now, animate)
+//!   stage_scene_item(index, a, b)                         one authored record
+//!   stage_scene(count)                                    show `count` records
 //!   stage_pick(x, y) -> move byte under a framebuffer pixel, or -1
+//!                       (authored scene: the record index, or -1)
 //!   stage_hover(move)                                     -1 clears
 //!   stage_draw(now) -> 1 while a transition still runs
 //!   stage_close()
 //!
 //! `options` is a bit mask: bit n is set when move byte n may be played.
 //! `now` is milliseconds on the page's performance clock.
+//!
+//! An authored scene is a list of up to 128 records, eight bytes each, packed
+//! big-endian into two words: a = shape, x, y, width; b = height, palette,
+//! seat, move. Shape is 0 rectangle or 1 ellipse. Positions and sizes are
+//! 0..255 across a centred square. Palette is 0 board, 1 line, 2 seat0,
+//! 3 seat1, 4 accent. Seat 0 or 1 marks a record that can be picked.
 
 // ---- raylib 5.5 C API -------------------------------------------------------
 
@@ -30,6 +39,7 @@ const Camera3D = extern struct { position: V3, target: V3, up: V3, fovy: f32, pr
 const Ray = extern struct { position: V3, direction: V3 };
 const BoundingBox = extern struct { min: V3, max: V3 };
 const RayCollision = extern struct { hit: bool, distance: f32, point: V3, normal: V3 };
+const Rectangle = extern struct { x: f32, y: f32, width: f32, height: f32 };
 
 const LOG_NONE: c_int = 7;
 const FLAG_MSAA_4X_HINT: c_uint = 0x20;
@@ -49,6 +59,8 @@ extern fn BeginMode3D(view: Camera3D) void;
 extern fn EndMode3D() void;
 extern fn GetScreenToWorldRayEx(position: V2, view: Camera3D, width: c_int, height: c_int) Ray;
 extern fn GetRayCollisionBox(ray: Ray, bounds: BoundingBox) RayCollision;
+extern fn DrawRectangleRec(rec: Rectangle, color: Color) void;
+extern fn DrawEllipse(center_x: c_int, center_y: c_int, radius_h: f32, radius_v: f32, color: Color) void;
 
 extern fn rlBegin(mode: c_int) void;
 extern fn rlEnd() void;
@@ -63,7 +75,7 @@ extern fn cosf(x: f32) f32;
 
 // ---- state ------------------------------------------------------------------
 
-const Game = enum(u8) { none, lines, takeaway };
+const Game = enum(u8) { none, lines, takeaway, scene };
 const Rgb = struct { r: u8, g: u8, b: u8 };
 
 const Palette = struct {
@@ -75,6 +87,7 @@ const Palette = struct {
 };
 
 const max_tokens = 64;
+const max_records = 128;
 const tween_ms: f64 = 220;
 const tau: f32 = 6.2831853;
 
@@ -94,6 +107,9 @@ const State = struct {
     remaining: usize = 0,
     token_shown: [max_tokens]bool = [_]bool{false} ** max_tokens,
     token_start: [max_tokens]f64 = [_]f64{-1} ** max_tokens,
+    // Authored scene: two packed words per record.
+    records: [max_records][2]u32 = [_][2]u32{.{ 0, 0 }} ** max_records,
+    record_count: usize = 0,
 };
 
 var st = State{};
@@ -347,6 +363,87 @@ fn drawTakeaway(now: f64) void {
     }
 }
 
+// ---- authored scene -----------------------------------------------------------
+
+fn byteOf(word: u32, shift: u5) f32 {
+    return @floatFromInt((word >> shift) & 0xff);
+}
+
+/// The record's bounds in framebuffer pixels, inside a centred square.
+fn recordBounds(index: usize) Rectangle {
+    const width: f32 = @floatFromInt(st.width);
+    const height: f32 = @floatFromInt(st.height);
+    const side = if (width < height) width else height;
+    const unit = side / 255;
+    const a = st.records[index][0];
+    return .{
+        .x = (width - side) / 2 + byteOf(a, 16) * unit,
+        .y = (height - side) / 2 + byteOf(a, 8) * unit,
+        .width = byteOf(a, 0) * unit,
+        .height = byteOf(st.records[index][1], 24) * unit,
+    };
+}
+
+fn isEllipse(index: usize) bool {
+    return (st.records[index][0] >> 24) == 1;
+}
+
+fn playable(index: usize) bool {
+    return ((st.records[index][1] >> 8) & 0xff) < 2;
+}
+
+fn paletteColour(index: u32) Rgb {
+    return switch (index) {
+        0 => pal.board,
+        1 => pal.line,
+        2 => pal.seat0,
+        3 => pal.seat1,
+        else => pal.accent,
+    };
+}
+
+fn drawScene() void {
+    for (0..st.record_count) |index| {
+        const palette = (st.records[index][1] >> 16) & 0xff;
+        var colour = paletteColour(palette);
+        if (st.hover >= 0 and @as(usize, @intCast(st.hover)) == index and playable(index)) {
+            colour = blend(colour, if (palette >= 4) pal.board else pal.accent, 0.45);
+        }
+        const tint = Color{ .r = colour.r, .g = colour.g, .b = colour.b, .a = 255 };
+        const bounds = recordBounds(index);
+        if (isEllipse(index)) {
+            DrawEllipse(
+                @intFromFloat(bounds.x + bounds.width / 2),
+                @intFromFloat(bounds.y + bounds.height / 2),
+                bounds.width / 2,
+                bounds.height / 2,
+                tint,
+            );
+        } else {
+            DrawRectangleRec(bounds, tint);
+        }
+    }
+}
+
+/// The topmost playable record under a pixel, or -1. Later records draw on top.
+fn pickScene(x: f32, y: f32) i32 {
+    var index = st.record_count;
+    while (index > 0) {
+        index -= 1;
+        if (!playable(index)) continue;
+        const bounds = recordBounds(index);
+        if (bounds.width <= 0 or bounds.height <= 0) continue;
+        const dx = (x - bounds.x) / bounds.width - 0.5;
+        const dy = (y - bounds.y) / bounds.height - 0.5;
+        const inside = if (isEllipse(index))
+            dx * dx + dy * dy <= 0.25
+        else
+            dx >= -0.5 and dx <= 0.5 and dy >= -0.5 and dy <= 0.5;
+        if (inside) return @intCast(index);
+    }
+    return -1;
+}
+
 fn probe(ray: Ray, cx: f32, cy: f32, cz: f32, hx: f32, hy: f32, hz: f32) f32 {
     const hit = GetRayCollisionBox(ray, .{
         .min = .{ .x = cx - hx, .y = cy - hy, .z = cz - hz },
@@ -435,9 +532,23 @@ export fn stage_takeaway(remaining: i32, total: i32, options: u32, now: f64, ani
     }
 }
 
-/// The move byte under a framebuffer pixel, or -1.
+/// Stores one authored record. `stage_scene` shows the stored records.
+export fn stage_scene_item(index: i32, a: u32, b: u32) void {
+    if (index < 0 or index >= max_records) return;
+    st.records[@intCast(index)] = .{ a, b };
+}
+
+export fn stage_scene(count: i32) void {
+    st.game = .scene;
+    st.hover = -1;
+    st.record_count = if (count < 0) 0 else if (count > max_records) max_records else @intCast(count);
+}
+
+/// The move byte under a framebuffer pixel, or -1. For an authored scene,
+/// the index of the record instead.
 export fn stage_pick(x: f32, y: f32) i32 {
     if (!st.ready or st.game == .none) return -1;
+    if (st.game == .scene) return pickScene(x, y);
     const ray = GetScreenToWorldRayEx(.{ .x = x, .y = y }, camera(), st.width, st.height);
     var best: i32 = -1;
     var nearest: f32 = 1.0e30;
@@ -477,13 +588,17 @@ export fn stage_draw(now: f64) i32 {
     st.animating = false;
     BeginDrawing();
     ClearBackground(.{ .r = 0, .g = 0, .b = 0, .a = 0 });
-    BeginMode3D(camera());
-    switch (st.game) {
-        .lines => drawLines(now),
-        .takeaway => drawTakeaway(now),
-        .none => {},
+    if (st.game == .scene) {
+        drawScene();
+    } else {
+        BeginMode3D(camera());
+        switch (st.game) {
+            .lines => drawLines(now),
+            .takeaway => drawTakeaway(now),
+            else => {},
+        }
+        EndMode3D();
     }
-    EndMode3D();
     EndDrawing();
     return @intFromBool(st.animating);
 }

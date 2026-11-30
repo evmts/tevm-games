@@ -1,3 +1,4 @@
+import { Board } from "./Board.vibe"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Button } from "@effect/ui-kit"
@@ -10,7 +11,7 @@ import { liveBridge } from "../authoredLive.ts"
 schema TableRow { matchId: string; label: string; open: boolean; seat: number; fee: string; host: string }
 schema TableView {
   matchId: string; phase: string; seat: number; seat0: string; seat1: string
-  state: string; turn: number; result: number; note: string
+  state: string; scene: string; turn: number; result: number; note: string
 }
 schema ChargeView { kind: string; subject: string; fee: string; wei: string; to: string }
 schema Overview { account: string; publication: string; tables: ReadonlyArray<TableRow>; pending: string; matchId: string }
@@ -55,7 +56,7 @@ const AuthoredLiveMessage = UiSchema.TaggedEnum({
   SucceededReadTable: { table: TableView },
   FailedReadTable: { matchId: Schema.String, reason: Schema.String },
   UpdatedMove: { data: Schema.String },
-  ClickedSign: {},
+  ClickedSign: {data: Schema.String},
   SucceededSignMove: { table: TableView },
   FailedSignMove: { reason: Schema.String }
 })
@@ -180,10 +181,10 @@ export const AuthoredLiveNoDeps = Html.component({
         ? $.model
         : $.evolve({ fault: reason }).run(ReadTable.make({ matchId, wait: 5000 })),
     UpdatedMove: ($, { data }) => $.evolve({ data }),
-    ClickedSign: ($) =>
-      $.model.signing || $.model.matchId === ""
+    ClickedSign: ($, {data}) =>
+      $.model.signing || $.model.matchId === "" || $.model.table?.phase !== "playing" || $.model.table.seat < 0
         ? $.model
-        : $.evolve({ signing: true, error: "" }).run(SignMove.make({ matchId: $.model.matchId, data: $.model.data })),
+        : $.evolve({ signing: true, error: "" }).run(SignMove.make({ matchId: $.model.matchId, data })),
     SucceededSignMove: ($, { table }) =>
       table.matchId !== $.model.matchId
         ? $.evolve({ signing: false })
@@ -223,6 +224,8 @@ export const AuthoredLiveNoDeps = Html.component({
       const outcome = table === null || table.result === 0 ? []
         : [h.p.children(table.result === 3 ? "Draw" : "Seat " + (table.result - 1) + " won")]
       const position = table === null || table.state === "" ? [] : [
+        ...Board(h, {scene: table.scene, seat, disabled: m.signing || table.phase !== "playing" || seat < 0,
+          onPick: pick => Msg.ClickedSign({data: pick.data})}),
         h.h3.children("Signed state"),
         h.code.attr("data-live-state", "").children(table.state),
         h.p.class("muted").children(table.turn + " signed moves"),
@@ -236,7 +239,7 @@ export const AuthoredLiveNoDeps = Html.component({
         : seat >= 0 ? [
           h.label.children("Live move bytes (hex)", h.input.value(m.data).on("input", ({ value }) => Msg.UpdatedMove({ data: value }))),
           h.div.class("row").children(
-            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign(), m.signing, "btn btn-primary")
+            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign({data: m.data}), m.signing, "btn btn-primary")
           )
         ]
         : m.account === "" ? [h.div.class("row").children(connect())]

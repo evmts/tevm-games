@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
+import { boardPixels as pixels, illustratedTakeaway, pickTakeaway } from "./view.mjs"
 import { compileGame } from "../../scripts/compile-games.mjs"
 import { AbiCodec } from "@tevm/effect"
 import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
@@ -38,7 +39,7 @@ try {
   assert.notEqual(seven,source)
   await copyFile(new URL("games/abi.zig",cwd),join(fixture,"abi.zig"))
   await writeFile(join(fixture,"seven.zig"),seven)
-  runtime = compileGame(join(fixture,"seven.zig"))
+  runtime = await illustratedTakeaway(compileGame(join(fixture,"seven.zig")))
 } finally {
   await rm(fixture,{recursive:true,force:true})
 }
@@ -77,30 +78,7 @@ try {
   const saveScreen = async name => {
     if (screenshotDir) await page.screenshot({path:join(screenshotDir,name+".png"),fullPage:true})
   }
-  // Inspect pixels the browser composited. An empty RAF callback or a DOM fallback
-  // can never pass this check. Test pixels in the canvas itself, excluding its controls.
-  const boardPixels = async () => {
-    const canvas = page.locator("[data-stage] canvas")
-    await canvas.waitFor()
-    await page.evaluate(()=>window.__nextFrames(2))
-    const screenshot = await canvas.screenshot()
-    const colours = await page.evaluate(async base64=>{
-      const data = Uint8Array.from(atob(base64), c=>c.charCodeAt(0))
-      const bitmap = await createImageBitmap(new Blob([data],{type:"image/png"}))
-      const probe = new OffscreenCanvas(bitmap.width,bitmap.height)
-      const ctx = probe.getContext("2d")
-      ctx.drawImage(bitmap,0,0)
-      const pixels = ctx.getImageData(0,0,bitmap.width,bitmap.height).data
-      const counts = new Map()
-      for (let i=0;i<pixels.length;i+=4) {
-        const rgb = pixels[i]*65536 + pixels[i+1]*256 + pixels[i+2]
-        counts.set(rgb,(counts.get(rgb) || 0)+1)
-      }
-      return [...counts.values()].filter(n=>n>48).length
-    },screenshot.toString("base64"))
-    assert.ok(colours >= 3,"The raylib board should contain several painted surfaces.")
-    return screenshot
-  }
+  const boardPixels = () => pixels(page)
   const frames = () => page.evaluate(()=>window.__frames)
   // Resolves after the page ran at least one of its own frame callbacks past `before`,
   // and the browser presented two further frames.
@@ -117,13 +95,20 @@ try {
   const card = page.locator("section.card").filter({has:page.getByRole("heading",{name:"Seven"})})
   await card.getByRole("link",{name:"Play"}).click()
   await page.getByRole("heading",{name:"Seven"}).waitFor()
-  await page.getByRole("textbox").fill("0x02")
-  await page.getByRole("button",{name:"Play as seat 0"}).click()
+  const illustratedOpening = await boardPixels()
+  await pickTakeaway(page,null)
+  await page.getByText("Local practice · 0 moves",{exact:true}).waitFor()
+  assert.deepEqual(await boardPixels(),illustratedOpening,"A decorative pile token must leave the game untouched.")
+  await pickTakeaway(page,2)
   await page.getByText("0x0501",{exact:true}).waitFor()
+  const illustratedPlayed = await boardPixels()
+  assert.notDeepEqual(illustratedPlayed,illustratedOpening,"Taking two pieces on the authored canvas must change its painted state.")
+  await saveScreen("authored-practice")
   await page.evaluate(async()=>{ await navigator.serviceWorker.ready })
   await context.setOffline(true)
   await page.reload()
   await page.getByText("0x0501",{exact:true}).waitFor()
+  assert.deepEqual(await boardPixels(),illustratedPlayed,"Offline reload must draw the same authored scene.")
   await page.getByRole("textbox").fill("0x03")
   await page.getByRole("button",{name:"Play as seat 1"}).click()
   await page.getByText("0x0200",{exact:true}).waitFor()

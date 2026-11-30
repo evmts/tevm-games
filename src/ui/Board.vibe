@@ -1,0 +1,57 @@
+import { Html } from "@effect/ui/html"
+import { Button } from "@effect/ui-kit"
+
+// The board of an authored game, drawn from the scene its module projects.
+//
+// A scene is `0x` then one to 128 records of eight bytes: shape, x, y, width, height,
+// palette, seat, move. Seat 0 or 1 marks a record that seat may play; its move is the
+// last byte. The raylib stage draws the scene and reports the index of a clicked
+// record. That click presses the button below with the same index, so the seat and the
+// move always come from the scene the caller holds, never from the renderer.
+
+export type BoardPick = { index: number; seat: number; data: string }
+
+const scenePattern = /^0x(?:[0-9a-fA-F]{16}){1,128}$/
+
+/** The playable records of a scene for `seat`. -1 lists both seats. */
+export function boardPicks(scene: string, seat: number): ReadonlyArray<BoardPick> {
+  if (!scenePattern.test(scene)) return []
+  const picks: BoardPick[] = []
+  for (let index = 0; 2 + index * 16 < scene.length; index += 1) {
+    const record = scene.slice(2 + index * 16, 18 + index * 16).toLowerCase()
+    const owner = parseInt(record.slice(12, 14), 16)
+    if (owner < 2 && (seat < 0 || owner === seat)) picks.push({ index, seat: owner, data: "0x" + record.slice(14) })
+  }
+  return picks
+}
+
+/** The stage and its controls, or nothing when the scene is absent or malformed. */
+export function Board<M>(h: Html.H<M>, props: {
+  scene: string
+  /** The seat that may move here. -1 allows both seats. */
+  seat: number
+  disabled: boolean
+  onPick: (pick: BoardPick) => M
+}) {
+  if (!scenePattern.test(props.scene)) return []
+  return [
+    h.div.attr("data-table", "authored").children(
+      h.div
+        .class("stage")
+        .attr("data-stage", "authored")
+        .attr("data-scene", props.scene)
+        // Seat 2 matches no record, so a disabled board picks nothing.
+        .attr("data-seat", String(props.disabled ? 2 : props.seat))
+        .attr("aria-hidden", "true")
+        .children(),
+      h.div.class("row").attr("role", "group").attr("aria-label", "Board moves").children(
+        ...boardPicks(props.scene, props.seat).map(pick =>
+          Button(h, { onPress: props.onPick(pick), props: { disabled: props.disabled } })
+            .class("btn")
+            .attr("data-authored-pick", String(pick.index))
+            .children("Seat " + pick.seat + " · " + pick.data)
+        )
+      )
+    )
+  ]
+}

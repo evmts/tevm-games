@@ -16,7 +16,7 @@ Open **Play → Find my tables** to recover the connected wallet’s seats from 
 
 ## Create a game
 
-Ask the connected agent to call `games/guide`. Write the rules in Zig and compile them to a standalone WASM module with the flags in the guide. Call `games/create` with its absolute file path, a name and a description. The module's Keccak-256 hash identifies the game. A new game has a browser play page and a game-scoped MCP connection. Its browser page supports local practice, paid lobbies and signed live moves using the game's move bytes. Games with confirmed Base lobbies can also be discovered from a fresh client using their module hash. The two bundled games have custom raylib boards.
+Ask the connected agent to call `games/guide`. Write the rules in Zig and compile them to a standalone WASM module with the flags in the guide. Call `games/create` with its absolute file path, a name and a description. The module's Keccak-256 hash identifies the game. A new game has a browser play page and a game-scoped MCP connection. Its browser page supports local practice, paid lobbies and signed live moves using the game's move bytes. Games with confirmed Base lobbies can also be discovered from a fresh client using their module hash. To add a custom board, write a Zig view using `games/view.zig`. The example in `games/takeaway-view.zig` draws pieces and defines clickable moves. Compile the rules and view separately, then run `node scripts/attach-view.mjs rules.wasm view.wasm game.wasm` and give the combined file to `games/create`. Its hash commits to both modules. The browser runs the view against the locally replayed state and raylib draws the result. Games without a view use byte-entry controls.
 
 See `games/takeaway.zig` for a complete game and `games/abi.zig` for the state/move layout. All game calls start a fresh, fuel-limited wasmi instance. The browser and Worker run a WASM build of the interpreter. The SP1 guest links the same Rust crate.
 
@@ -24,7 +24,7 @@ See `games/takeaway.zig` for a complete game and `games/abi.zig` for the state/m
 
 A Base transaction establishes the game module, seats, hub, verifier, and fee. The second seat opens the channel. Players sign off-chain moves. Both clients and the hub independently check signatures, replay the Zig WASM, and derive the next state from the ordered event log. Rendering, frame timing, and camera state stay local.
 
-The hub submits its canonical stream in both modes. TrustMeBro accepts its claim and ZK additionally verifies the SP1 execution proof. The operator sets prices at deployment. Its settlement process pays the hub after confirming the result. Both modes require the hub to submit the canonical stream and ZK also requires the pinned SP1 proof. Local practice is free. The standalone client runs without a wallet or a network configuration.
+The hub submits its canonical stream in both modes. TrustMeBro accepts its claim and ZK additionally verifies the SP1 execution proof. The operator sets prices at deployment. The lobby credits the hub when settlement succeeds. Paid games are tested on local Anvil. The public Cloudflare preview offers free practice. The standalone client runs without a wallet or a network configuration.
 
 `channel/` holds the reusable replay protocol. `network/` connects it to Base using Tevm Effect and Voltaire Effect. `worker/` serves the Cloudflare relay with one Durable Object per match. `.smithers/flows/` defines the durable agent operations. `prover/` contains the SP1 guest, CPU prover and witness format.
 

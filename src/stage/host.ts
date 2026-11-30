@@ -12,19 +12,36 @@
  * (`[data-move="n"]` inside the same `[data-table]`), so pointer, keyboard
  * and assistive input share one path.
  *
+ * An authored game emits `data-stage="authored" data-scene="0x…" data-seat`
+ * instead (`src/ui/Board.vibe`). Its pick is a record index, and the control
+ * is `[data-authored-pick="index"]`.
+ *
  * The renderer (`/raylib/arcade.mjs` and `arcade.wasm`) loads on demand, the
  * first time a table is shown.
  */
 import type { GameKind } from "../port.ts"
 import type { StageHandle, StageInput } from "./stage.ts"
 
-const ATTRIBUTES = ["data-stage", "data-cells", "data-remaining", "data-total", "data-options"]
+const ATTRIBUTES = [
+  "data-stage", "data-cells", "data-remaining", "data-total", "data-options", "data-scene", "data-seat"
+]
 
 const numbers = (raw: string | null): ReadonlyArray<number> =>
   raw === null || raw === "" ? [] : raw.split(",").map(Number).filter(Number.isFinite)
 
 const readInput = (host: HTMLElement): StageInput | null => {
   const game = host.getAttribute("data-stage")
+  if (game === "authored") {
+    return {
+      game,
+      cells: [],
+      remaining: 0,
+      total: 0,
+      options: [],
+      scene: host.getAttribute("data-scene") ?? "",
+      seat: Number(host.getAttribute("data-seat") ?? -1)
+    }
+  }
   if (game !== "lines" && game !== "takeaway") return null
   const kind: GameKind = game
   return {
@@ -37,7 +54,9 @@ const readInput = (host: HTMLElement): StageInput | null => {
 }
 
 const pick = (host: HTMLElement, move: number): void => {
-  const control = host.closest("[data-table]")?.querySelector<HTMLElement>(`[data-move="${move}"]`)
+  // An authored stage reports a record index. Its control carries the seat and the move.
+  const name = host.getAttribute("data-stage") === "authored" ? "data-authored-pick" : "data-move"
+  const control = host.closest("[data-table]")?.querySelector<HTMLElement>(`[${name}="${move}"]`)
   control?.click()
 }
 

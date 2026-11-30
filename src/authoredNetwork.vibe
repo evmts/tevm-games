@@ -1,3 +1,4 @@
+import { projectBoard } from "./presentation.vibe"
 import {
   AbiCodec, ethCall, formatTransactionRequest, getBlockByNumber, getCode, getTransactionReceipt, parseQuantityHex,
   stringifyJson, waitForTransactionReceipt, type Address, type Hex, type ReceiptObject
@@ -33,6 +34,7 @@ export interface TableRow {
 
 /** A table as the page shows it. `state` is empty until the signed stream has been verified. */
 export interface TableView {
+  readonly scene: string
   readonly matchId: string
   /** "waiting" | "opening" | "playing" | "finished" | "settled" | "refunded". */
   readonly phase: string
@@ -62,7 +64,7 @@ export effect function offlineTable(game: string, matchId: string, saved: SavedT
   const frame = try replayArchiveFrame(matchId,archive,{runtime:saved.runtime})
   if (frame.head !== saved.head) throw fail("journal","Saved channel head does not match its signed moves.")
   const view: TableView = {matchId,phase:"offline",seat:-1,seat0:archive.opening.seats[0],seat1:archive.opening.seats[1],
-    state:frame.state,turn:frame.turn,result:frame.result,note:""}
+    scene: (try projectBoard(saved.runtime, frame.state)) ?? "", state:frame.state,turn:frame.turn,result:frame.result,note:""}
   return view
 }
 export type ChargeRequest =
@@ -223,7 +225,7 @@ export function liveTables(config: NetworkConfig, send: Send) {
     if (record.status === 0n || record.rulesCodeHash !== game) throw fail("match", "This table does not belong to this game.")
     const seats = { matchId, seat: seatOf(record.seats, account), seat0: record.seats[0], seat1: record.seats[1] }
     if (record.status === 1n) {
-      const waiting: TableView = { ...seats, phase: "waiting", state: "", turn: 0, result: 0, note: "" }
+      const waiting: TableView = { ...seats, phase: "waiting", scene: "", state: "", turn: 0, result: 0, note: "" }
       return {view:waiting,transcript:null}
     }
     const closed = record.status === 3n ? "settled" : record.status === 4n ? "refunded" : ""
@@ -231,13 +233,14 @@ export function liveTables(config: NetworkConfig, send: Send) {
     if (typeof seen === "string") {
       // An active table is unreadable until Base's safe head covers its opening, and while the hub is away.
       const unread: TableView = {
-        ...seats, phase: closed === "" ? "opening" : closed, state: "", turn: 0, result: 0,
+        ...seats, phase: closed === "" ? "opening" : closed, scene: "", state: "", turn: 0, result: 0,
         note: closed === "refunded" ? "" : seen
       }
       return {view:unread,transcript:null}
     }
     const view: TableView = {
       ...seats, phase: closed !== "" ? closed : seen.frame.result !== 0 ? "finished" : "playing",
+      scene: (try projectBoard(seen.runtime, seen.frame.state)) ?? "",
       state: seen.frame.state, turn: seen.frame.turn, result: seen.frame.result, note: ""
     }
     const transcript: SavedTranscript = {archive:seen.archive,runtime:seen.runtime,head:seen.frame.head,count:seen.frame.turn}

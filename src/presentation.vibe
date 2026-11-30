@@ -1,0 +1,65 @@
+import type { Hex } from "@tevm/effect"
+import { stateAfter } from "../channel/Rules.vibe"
+
+// The custom section name `tevm.view.v1`, as hex.
+const SECTION = Array.from("tevm.view.v1", (letter) => letter.charCodeAt(0).toString(16)).join("")
+
+// Zero to 128 records of [shape, x, y, width, height, palette, seat, move] (games/view.zig):
+// shape 0 or 1, palette 0 to 4, seat 0, 1 or 255.
+const SCENE = /^0x(?:0[01][0-9a-f]{8}0[0-4](?:00|01|ff)[0-9a-f]{2}){0,128}$/
+
+/**
+ * The view module a game carries, read from its sections without running anything.
+ * Null when the game has no view, more than one, or is not a well-formed module.
+ */
+function viewOf(gameModule: Hex): Hex | null {
+  const hex = gameModule.toLowerCase()
+  if (!/^0x0061736d01000000(?:[0-9a-f]{2})*$/.test(hex)) return null
+  const size = hex.length / 2 - 1
+  const byte = (index: number) => Number.parseInt(hex.slice(2 + index * 2, 4 + index * 2), 16)
+  let at = 8
+  // Unsigned LEB128 of at most 32 bits, or -1.
+  const number = () => {
+    let value = 0
+    for (let shift = 0; shift < 35 && at < size; shift += 7) {
+      const next = byte(at++)
+      value += (next & 0x7f) * 2 ** shift
+      if (next < 0x80) return value
+    }
+    return -1
+  }
+  let view: Hex | null = null
+  while (at < size) {
+    const id = byte(at++)
+    const length = number()
+    const end = at + length
+    if (length < 0 || end > size) return null
+    if (id === 0) {
+      const name = number()
+      const body = at + name
+      if (name < 0 || body > end) return null
+      if (hex.slice(2 + at * 2, 2 + body * 2) === SECTION) {
+        if (view !== null) return null
+        view = ("0x" + hex.slice(2 + body * 2, 2 + end * 2)) as Hex
+      }
+    }
+    at = end
+  }
+  return view
+}
+
+effect function draw(view: Hex, state: Hex) {
+  const scene = try stateAfter({ runtime: view }, { state, seat: 0, data: "0x" })
+  return SCENE.test(scene) ? scene : null
+}
+
+/**
+ * The board the author drew for `state`: lower-case scene bytes, or null when the game has
+ * no view or the view fails. The view runs in a fresh instance of the pinned interpreter,
+ * as a step with no move. It is presentation only: a null board never fails a match.
+ */
+export effect function projectBoard(gameModule: Hex, state: Hex) {
+  const view = viewOf(gameModule)
+  if (view === null) return null
+  return draw(view, state) catch () => null
+}

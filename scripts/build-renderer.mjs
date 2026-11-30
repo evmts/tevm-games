@@ -35,6 +35,8 @@ const exported = [
   "stage_palette",
   "stage_lines",
   "stage_takeaway",
+  "stage_scene_item",
+  "stage_scene",
   "stage_pick",
   "stage_hover",
   "stage_draw",

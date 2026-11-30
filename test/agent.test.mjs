@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
@@ -40,7 +40,20 @@ test("the MCP guide builds a playable Zig game with durable, game-scoped moves",
   assert.equal(compiler,"zig")
   const compilation = spawnSync(compiler,args,{cwd:data,env,encoding:"utf8"})
   assert.equal(compilation.status,0,compilation.stderr)
-  const path = join(data,"game.wasm")
+  // Use the same two snippets and packer an agent sees when it asks for a clickable board.
+  const boardSource = instructions.match(/Example board\.zig[^\n]*:\n\n([\s\S]*?)\n\nBuild rules/)[1]
+  await writeFile(join(data, "board.zig"), boardSource)
+  for (const name of ["abi.zig", "view.zig"]) {
+    await copyFile(new URL("games/" + name, root), join(data, name))
+  }
+  const viewArgs = args.map(arg => arg === "game.zig" ? "board.zig" : arg.replace("=game.wasm", "=view.wasm"))
+  const buildView = spawnSync(compiler, viewArgs, { cwd: data, env, encoding: "utf8" })
+  assert.equal(buildView.status, 0, buildView.stderr)
+  const packing = spawnSync(process.execPath, [
+    new URL("scripts/attach-view.mjs", root).pathname, "game.wasm", "view.wasm", "seven.wasm"
+  ], { cwd: data, env, encoding: "utf8" })
+  assert.equal(packing.status, 0, packing.stderr)
+  const path = join(data, "seven.wasm")
   const runtime = "0x" + (await readFile(path)).toString("hex")
   const meta = { name: "Seven", description: "Take the last of seven pieces." }
   const register = invoke("games/create", { path, ...meta })

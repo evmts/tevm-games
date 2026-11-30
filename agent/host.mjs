@@ -80,7 +80,53 @@ Register it from an app connection with
   await ctx.call("games/create", {name, description, path: "/absolute/path/game.wasm"})
 or pass the module as lower-case hex in "runtime" instead of "path". The call returns the game ID. The same module
 always has the same ID. Then play it with practice/observe and practice/play; moves are lower-case hex bytes.
-Add "--game=<id>" to the MCP server arguments for a connection that can only see and play that one game.`
+Add "--game=<id>" to the MCP server arguments for a connection that can only see and play that one game.
+
+A game may carry its own board. The board is a second module, the view, stored inside game.wasm in the custom
+section "tevm.view.v1". The view is presentation only: rules, signatures and proofs never read it, and a view that
+fails leaves the default board. The game ID is the hash of the complete game.wasm, so the board ships with the rules.
+
+The view exports the same five functions. The host calls game_step(stateLen, 0, 0) with the latest state and no
+move. The view returns 0 to 128 records of 8 bytes: [shape, x, y, width, height, palette, seat, move].
+  shape: 0 rectangle, 1 ellipse. x, y, width, height: 0..255 across the board.
+  palette: 0 board, 1 line, 2 seat 0, 3 seat 1, 4 accent.
+  seat: 0 or 1 makes the shape a control that plays the one-byte move for that seat; 255 is not a control.
+
+Use three files: rules.zig (the game above), board.zig (the view) and game.wasm (what you register). Copy the SDK
+next to them:
+
+  cp ${decodeURIComponent(new URL("../games/", import.meta.url).pathname)}{abi,view}.zig .
+
+Example board.zig for the game above:
+
+  const abi = @import("abi.zig");
+  const view = @import("view.zig");
+  pub fn draw(state: []const u8, scene: *view.Scene) abi.Reject!void {
+      if (state.len != 2 or state[0] > 7 or state[1] > 1) return error.BadState;
+      const seat: u1 = @intCast(state[1]);
+      const colour: view.Palette = if (seat == 0) .seat0 else .seat1;
+      scene.rect(0, 0, 255, 255, .board, null);
+      var piece: u8 = 0;
+      while (piece < state[0]) : (piece += 1) scene.circle(32 + 32 * piece, 90, 12, .line, null);
+      var take: u8 = 1;
+      while (take <= 3 and take <= state[0]) : (take += 1) {
+          scene.rect(take * 64 - 40, 180, 48, 40, colour, .{ .seat = seat, .move = take });
+      }
+  }
+  const board = view.View(@This());
+  export fn game_abi() i32 { return view.version; }
+  export fn game_buffer() i32 { return board.address(); }
+  export fn game_initial() i32 { return board.initial(); }
+  export fn game_step(state_len: i32, seat: i32, move_len: i32) i32 { return board.step(state_len, seat, move_len); }
+  export fn game_result(state_len: i32) i32 { return board.result(state_len); }
+
+Build rules.zig and board.zig with the zig command above, once with -femit-bin=rules.wasm and once with
+-femit-bin=view.wasm. Then attach the view and register game.wasm:
+
+  node ${decodeURIComponent(new URL("../scripts/attach-view.mjs", import.meta.url).pathname)} rules.wasm view.wasm game.wasm
+
+The command refuses a second view, a game.wasm over ${MAX_MODULE} bytes, and a view that the interpreter rejects or
+that does not draw the opening state.`
 
 export async function openHost(directory, scope) {
   if (scope !== undefined && (typeof scope !== "string" || !/^0x[0-9a-f]{64}$/.test(scope))) {

@@ -17,8 +17,16 @@
  */
 import type { GameKind } from "../port.ts"
 
+/** An authored scene: `0x` then one to 128 records of eight bytes. */
+const SCENE = /^0x(?:[0-9a-fA-F]{16}){1,128}$/
+
 export interface StageInput {
-  readonly game: GameKind
+  /** `authored` draws `scene`. Its picks are record indexes, not move bytes. */
+  readonly game: GameKind | "authored"
+  /** Authored: the scene bytes as hex. */
+  readonly scene?: string
+  /** Authored: the seat whose records may be picked. -1 allows both seats. */
+  readonly seat?: number
   /** Lines: nine cells, 0 empty or seat + 1. */
   readonly cells: ReadonlyArray<number>
   /** Takeaway: items left and the size of the opening pile. */
@@ -42,6 +50,8 @@ interface Renderer {
   _stage_palette(board: number, line: number, seat0: number, seat1: number, accent: number): void
   _stage_lines(cells: number, options: number, now: number, animate: number): void
   _stage_takeaway(remaining: number, total: number, options: number, now: number, animate: number): void
+  _stage_scene_item(index: number, a: number, b: number): void
+  _stage_scene(count: number): void
   _stage_pick(x: number, y: number): number
   _stage_hover(move: number): void
   _stage_draw(now: number): number
@@ -158,7 +168,24 @@ const optionMask = (options: ReadonlyArray<number>): number => {
   return mask
 }
 
-const releaseContext = (canvas: HTMLCanvasElement): void => {
+/**
+ * Feeds an authored scene to the renderer as two words per record. A record
+ * of a seat that may not move here is sent as decorative, so it is drawn but
+ * never picked.
+ */
+const feedScene = (renderer: Renderer, scene: string, seat: number): void => {
+  const count = SCENE.test(scene) ? (scene.length - 2) / 16 : 0
+  for (let index = 0; index < count; index += 1) {
+    const at = 2 + index * 16
+    const tail = parseInt(scene.slice(at + 8, at + 16), 16)
+    const owner = (tail >>> 8) & 0xff
+    const open = owner < 2 && (seat < 0 || owner === seat)
+    renderer._stage_scene_item(index, parseInt(scene.slice(at, at + 8), 16) | 0, (open ? tail : tail | 0xff00) | 0)
+  }
+  renderer._stage_scene(count)
+}
+
+const releaseContext =(canvas: HTMLCanvasElement): void => {
   // `getContext` returns the existing context for the kind raylib created and
   // `null` for the other one.
   const context = canvas.getContext("webgl2") ?? canvas.getContext("webgl")
@@ -180,7 +207,8 @@ const isTyping = (target: EventTarget | null): boolean =>
  * accessible controls next to the stage work in every case.
  *
  * `onPick` receives a move byte from a canvas click or from a digit key
- * pressed inside the table. The caller routes it to the accessible control.
+ * pressed inside the table. For an authored scene it receives the index of
+ * the clicked record. The caller routes it to the accessible control.
  */
 export const createStage = async (
   host: HTMLElement,
@@ -285,7 +313,7 @@ export const createStage = async (
   const onKey = (event: KeyboardEvent): void => {
     if (current === null || event.defaultPrevented || event.repeat) return
     if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
-    if (!/^[1-9]$/.test(event.key)) return
+    if (current.game === "authored" || !/^[1-9]$/.test(event.key)) return
     const digit = Number(event.key)
     const move = current.game === "lines" ? digit - 1 : digit
     if (!current.options.includes(move)) return
@@ -319,7 +347,9 @@ export const createStage = async (
       if (disposed) return
       const animate = reducedMotion.matches ? 0 : 1
       const options = optionMask(input.options)
-      if (input.game === "lines") {
+      if (input.game === "authored") {
+        feedScene(renderer, input.scene ?? "", input.seat ?? -1)
+      } else if (input.game === "lines") {
         renderer._stage_lines(packCells(input.cells), options, performance.now(), animate)
       } else {
         renderer._stage_takeaway(

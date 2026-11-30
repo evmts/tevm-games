@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { boardPixels, illustratedTakeaway, pickTakeaway } from "./view.mjs"
+import { openHost } from "../../agent/host.mjs"
 
 async function serve(config, directory, relay) {
   const env = {...process.env,ARCADE_DATA_DIR:directory,ARCADE_PORT:"0",ARCADE_PUBLIC_NETWORK:JSON.stringify(config)}
@@ -105,7 +107,32 @@ export async function verifyPaidSeats({config,call,account}) {
   }
 }
 
-export async function verifyAuthoredMatch({config,call,accounts,game,authorData,relay}) {
+// Publish from the author's local catalogue. The peer has a separate catalogue.
+// The seed lobby makes the content-addressed game discoverable on the local chain.
+async function publishIllustrated({call,account,authorData}) {
+  const host = await openHost(authorData)
+  try {
+    const {takeaway} = JSON.parse(await readFile(new URL("../../generated/games.json",import.meta.url)))
+    const game = await host.call("games/create",{
+      name:"Illustrated Takeaway",description:"Take one to three pieces.",runtime:await illustratedTakeaway(takeaway.runtime)
+    })
+    const send = async tx=>{
+      const hash = await call("eth_sendTransaction",[{...tx,from:account,gas:"0xf00000"}])
+      await call("anvil_mine",["0x6"])
+      const receipt = await call("eth_getTransactionReceipt",[hash])
+      assert.equal(receipt.status,"0x1")
+      return receipt
+    }
+    const deployment = await host.call("game/deployment",{game})
+    const {contractAddress} = await send({data:deployment.data})
+    const lobby = await host.call("match/create",{game,rules:contractAddress,proof:0})
+    await send({data:lobby.data,to:lobby.to,value:lobby.value})
+    return game
+  } finally { await host.close() }
+}
+
+export async function verifyAuthoredMatch({config,call,accounts,authorData,relay}) {
+  const game = await publishIllustrated({call,account:accounts[0],authorData})
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "@playwright/test")
   const peerData = await mkdtemp(join(tmpdir(),"arcade-peer-browser-"))
   const authorHost = await serve(config,authorData,relay)
@@ -117,11 +144,11 @@ export async function verifyAuthoredMatch({config,call,accounts,game,authorData,
     const openGame = async (wallet,host) => {
       await wallet.page.goto(host.url)
       await wallet.page.locator('a[href="/?game='+game+'"]').click()
-      await wallet.page.getByText("0x000000000000000000",{exact:true}).waitFor()
+      await wallet.page.getByText("0x0d00",{exact:true}).waitFor()
     }
     await openGame(author,authorHost)
     await openGame(peer,peerHost)
-    assert.equal(await author.page.getByRole("heading",{name:"Lines variant",exact:true}).count(),1)
+    assert.equal(await author.page.getByRole("heading",{name:"Illustrated Takeaway",exact:true}).count(),1)
     assert.equal(await peer.page.getByRole("heading",{name:"Game "+game.slice(2,10),exact:true}).count(),1)
     assert.equal(players.some(wallet=>wallet.requests.includes("eth_requestAccounts")),false)
     const pay = async wallet => {
@@ -143,23 +170,49 @@ export async function verifyAuthoredMatch({config,call,accounts,game,authorData,
     await peer.button("Join "+tableTitle).click()
     await pay(peer)
     // Two devices run the same published rules and alternate real typed-data signatures.
-    const moves = [0,3,1,4,2]
-    const cells = new Uint8Array(9)
+    const live = wallet => wallet.page.getByRole("region",{name:"Live table",exact:true})
+    const moves = [3,3,3,3,1]
+    let remaining = 13
+    let lastScreen
+    await author.page.locator("[data-live-state]").filter({hasText:"0x0d00"}).waitFor()
+    const openingScreen = await boardPixels(author.page,live(author))
+    await pickTakeaway(live(author),null)
+    assert.deepEqual(await boardPixels(author.page,live(author)),openingScreen)
+    assert.equal(author.requests.includes("eth_signTypedData_v4"),false)
+    // A peer who holds the wrong seat sees this control as presentation only.
+    await pickTakeaway(live(peer),3)
+    assert.equal(peer.requests.includes("eth_signTypedData_v4"),false)
     for (const [index,move] of moves.entries()) {
       const seat = index%2
       const wallet = players[seat]
-      await wallet.page.getByLabel("Live move bytes (hex)").fill("0x0"+move)
-      await wallet.button("Sign and submit as seat "+seat).click()
-      cells[move] = seat+1
-      const expected = "0x"+Buffer.from(cells).toString("hex")
+      const countBefore = wallet.requests.filter(method=>method==="eth_signTypedData_v4").length
+      await pickTakeaway(live(wallet),move)
+      remaining -= move
+      const expected = "0x"+Buffer.from([remaining,1-seat]).toString("hex")
       for (const participant of players) {
         await participant.page.locator("[data-live-state]").filter({hasText:expected}).waitFor()
       }
-      if (index === 1) {
+      assert.equal(wallet.requests.filter(method=>method==="eth_signTypedData_v4").length,countBefore+1)
+      const changed = await boardPixels(author.page,live(author),remaining===0 ? 1 : 3)
+      assert.notDeepEqual(changed,lastScreen || openingScreen,"A signed pointer move must redraw the authored raylib board.")
+      lastScreen = changed
+      if (index < 2) {
+        const midGame = await boardPixels(peer.page,live(peer))
         await peer.page.context().setOffline(true)
         await peer.page.reload()
         await peer.page.getByText("Offline · signed moves replayed on this device.",{exact:true}).waitFor()
         await peer.page.locator("[data-live-state]").filter({hasText:expected}).waitFor()
+        const restoredBoard = await boardPixels(peer.page,live(peer))
+        if (process.env.ARCADE_SCREENSHOT_DIR) {
+          await mkdir(process.env.ARCADE_SCREENSHOT_DIR,{recursive:true})
+          await writeFile(join(process.env.ARCADE_SCREENSHOT_DIR,`live-${index+1}-online.png`),midGame)
+          await writeFile(join(process.env.ARCADE_SCREENSHOT_DIR,`live-${index+1}-offline.png`),restoredBoard)
+        }
+        assert.ok(restoredBoard.equals(midGame),"Offline replay must draw the same mid-game board.")
+        const signedCount = peer.requests.filter(method=>method==="eth_signTypedData_v4").length
+        // Check both the peer's turn and the other seat's turn while offline.
+        await pickTakeaway(live(peer),3)
+        assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,signedCount)
         assert.equal(await peer.page.getByRole("button",{name:/Sign and submit|Confirm and pay/}).count(),0)
         await peer.page.context().setOffline(false)
         await peer.page.reload()
@@ -172,12 +225,14 @@ export async function verifyAuthoredMatch({config,call,accounts,game,authorData,
     await peer.button("Play").click()
     await peer.button("Find my tables").click()
     await peer.page.getByRole("link",{name:"Resume",exact:true}).click()
-    await peer.page.locator("[data-live-state]").filter({hasText:"0x010101020200000000"}).waitFor()
+    await peer.page.locator("[data-live-state]").filter({hasText:"0x0001"}).waitFor()
+    const finishedBoard = await boardPixels(peer.page,live(peer),1)
     await peer.page.context().setOffline(true)
     await peer.page.reload()
     await peer.page.getByText("Offline · signed moves replayed on this device.",{exact:true}).waitFor()
-    await peer.page.locator("[data-live-state]").filter({hasText:"0x010101020200000000"}).waitFor()
+    await peer.page.locator("[data-live-state]").filter({hasText:"0x0001"}).waitFor()
     await peer.page.getByText("5 signed moves",{exact:true}).waitFor()
+    assert.deepEqual(await boardPixels(peer.page,live(peer),1),finishedBoard,"Offline terminal replay draws the same pixels.")
     const journal = await peer.page.evaluate(()=>{
       const key = Object.keys(localStorage).find(key=>key.startsWith("arcade.authored.journal.v1."))
       return {key,raw:localStorage.getItem(key)}
@@ -196,8 +251,6 @@ export async function verifyAuthoredMatch({config,call,accounts,game,authorData,
       assert.equal(await peer.page.getByRole("button",{name:/Sign and submit|Confirm and pay/}).count(),0)
     }
     assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,2)
-
-
   } finally {
     await browser.close()
     await authorHost.close()

@@ -3,11 +3,13 @@ import { Html } from "@effect/ui/html"
 import { Button } from "@effect/ui-kit"
 import { currentPractice } from "../authoredPractice.ts"
 import { AuthoredLive } from "./AuthoredLive.vibe"
+import { Board } from "./Board.vibe"
 
-schema GameView { name: string; state: string; result: number; turns: number; config: string }
+schema GameView { name: string; state: string; scene: string; result: number; turns: number; config: string }
 schema Model { game: GameView; data: string; busy: boolean; error: string }
 const Msg = UiSchema.TaggedEnum({
-  Edit: { data: Schema.String }, Move: { seat: Schema.Number }, Accepted: { game: GameView }, Refused: {}
+  Edit: { data: Schema.String }, Move: { seat: Schema.Number },
+  Pick: { seat: Schema.Number, data: Schema.String }, Accepted: { game: GameView }, Refused: {}
 })
 class Play extends Command.Service<Play>()("arcade/AuthoredMove", {
   args: { seat: Schema.Number, data: Schema.String }, success: Msg, mode: "queue"
@@ -22,12 +24,16 @@ export const Authored = Html.component({ name: "AuthoredGame", model: Model, mes
   update: {
     Edit: ($, { data }) => $.evolve({ data }),
     Move: ($, { seat }) => $.evolve({ busy: true, error: "" }).run(Play.make({seat, data: $.model.data})),
+    // A board press plays through the same command as the hex field, so the rules judge it.
+    Pick: ($, { seat, data }) => $.model.busy ? $.model : $.evolve({ busy: true, error: "" }).run(Play.make({ seat, data })),
     Accepted: ($, { game }) => $.evolve({ game: () => game, busy: false }),
     Refused: ($) => $.evolve({ error: "Move refused.", busy: false })
   },
   view: (h, m) => h.main.class("page narrow").children(
     h.a.attr("href", "/").children("Explore games"), h.h1.children(m.game.name),
     h.p.class("muted").children("Local practice · " + m.game.turns + " moves"),
+    ...Board(h, { scene: m.game.scene, seat: -1, disabled: m.busy || m.game.result !== 0,
+      onPick: pick => Msg.Pick({ seat: pick.seat, data: pick.data }) }),
     h.section.class("card").children(h.h2.children("Game state"), h.code.children(m.game.state)),
     ...(m.game.result === 0 ? [h.label.children("Move bytes (hex)",h.input.value(m.data).on("input", ({ value }) => Msg.Edit({ data: value }))),
       h.div.class("row").children(...[0,1].map(seat => Button(h, { onPress: Msg.Move({ seat }), props: { disabled: m.busy } })

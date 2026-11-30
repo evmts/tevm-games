@@ -18,6 +18,8 @@ try {
     const { Authored } = await import("./ui/Authored.vibe")
     await loadPractice(game)
     root.replaceChildren()
+    // Draws the board the game's module projects. The renderer loads only when a scene exists.
+    watchStages(root)
     Effect.runFork(Layer.launch(BrowserHost.mount(Authored, {}, root)))
   } else {
     const store = new ArcadeStore(await connect(), browserPlatform)
