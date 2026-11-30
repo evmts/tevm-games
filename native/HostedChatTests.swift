@@ -79,7 +79,7 @@ import WebKit
     try await wait("paired conversation","document.querySelector('.ac-agent')")
     let question="Verify my local game catalog."
     _=try await js("const f=document.querySelector('[data-ac-form=send]');f.elements.message.value=question;f.requestSubmit()",["question":question])
-    try await wait("pending question","document.querySelector('[data-cancel]')")
+    try await wait("server acknowledged question","Array.from(document.querySelectorAll('.ac-turns article small')).some(status=>status.textContent==='pending')")
     let next=try await call("conversation_next",[:])
     guard let turn=next["turn"] as? [String:Any],turn["text"] as? String==question,let id=turn["id"] as? String,let lease=next["lease"] as? String else{throw WalletError("Wrong leased turn.")}
     let reply="The native verification agent received and answered this exact turn."
