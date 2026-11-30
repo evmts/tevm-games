@@ -1,6 +1,6 @@
 {
-  "tag": "",
-  "bytes": 0,
-  "sha256": "",
+  "tag": "v0.1.0",
+  "bytes": 6116675,
+  "sha256": "947cf6c3d66f6cb08f6b681edd73bbb483af8f6998fa32a167ce074c5f500f0a",
   "notarized": false
 }
