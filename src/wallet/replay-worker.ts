@@ -1,0 +1,20 @@
+import { Effect, Layer } from "effect"
+import { FetchHttpClient, HttpClient } from "effect/http"
+import { HttpTransport } from "@tevm/effect"
+import { ReplayMeterNoop, WasmSource, wasmCallEngine } from "@tevm/effect/replay"
+import engineUrl from "@tevm/effect/zevm-call.wasm?url&inline"
+import { previewAtHead, replayConfirmed } from "./fork.vibe"
+import type { ReplayRequest } from "./replay.ts"
+
+// The compiler embeds the pinned WASM in this worker. A fresh worker owns each replay.
+const platform = Layer.merge(FetchHttpClient.layer,Layer.succeed(HttpClient.TracerPropagationEnabled,false))
+const runtime = Layer.mergeAll(wasmCallEngine(WasmSource.Url({url:engineUrl})),ReplayMeterNoop,Layer.provideMerge(HttpTransport("https://mainnet.base.org"),platform))
+self.onmessage = async (event:MessageEvent<ReplayRequest>) => {
+  const req=event.data
+  const work=req.kind==="transaction" ? replayConfirmed(req.hash) : previewAtHead(req.from,req.tx)
+  try { self.postMessage({ok:true,value:await Effect.runPromise(Effect.provide(work,runtime))}) }
+  catch (e) {
+    const reason=e && typeof e==="object" && "message" in e && typeof e.message==="string" ? e.message.replace(/https?:\/\/\S+/g,"Base RPC").slice(0,230) : ""
+    self.postMessage({ok:false,message:reason || "Local replay could not load the required Base state."})
+  }
+}

@@ -1,0 +1,22 @@
+export schema Cell { value: string; target: string }
+export schema Field { name: string; cell: Cell }
+export schema Section { title: string; headers: ReadonlyArray<string>; rows: ReadonlyArray<ReadonlyArray<Cell>>; empty: string }
+export schema LogGroup { position: string; fields: ReadonlyArray<Field> }
+export schema Report {
+  title: string; subtitle: string; range: string; permalink: string; input: string; fields: ReadonlyArray<Field>; sections: ReadonlyArray<Section>
+  logs: ReadonlyArray<LogGroup>; pages: ReadonlyArray<Cell>
+}
+export type Page = typeof Report.Type
+export const cell = (value: string, target = "") => ({value, target})
+export const field = (name: string, value: string, target = "") => ({name,cell:cell(value,target)})
+export const report = (title: string, subtitle = ""):Page => ({title,subtitle,range:"",permalink:"",input:"",fields:[],sections:[],logs:[],pages:[]})
+
+export const explorerPath = "#/explorer"
+
+export function href(query = "", params: {before?: bigint, page?: number} = {}) {
+  const suffix = params.before !== undefined ? "?before=" + params.before :
+    params.page !== undefined && params.page > 1 ? "?page=" + params.page : ""
+  const value = /^[0-9a-fx]+$/i.test(query) ? query : query ? "invalid" : ""
+  return explorerPath + (value ? "/" + value : "") + suffix
+}
+

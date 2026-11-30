@@ -11,7 +11,7 @@ export default Alchemy.Stack("tevm-games", { providers: Cloudflare.providers(), 
   const site = yield* Cloudflare.Worker("TevmGames", {
     main: "./worker-dist/worker.mjs",
     compatibility: { date: "2026-10-01" },
-    assets: { directory: "./dist", runWorkerFirst: ["/api/*"] },
+    assets: { directory: "./dist", runWorkerFirst: ["/api/*","/downloads/*"] },
     env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub") }
   })
   return { url: site.url }

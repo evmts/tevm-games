@@ -1,0 +1,584 @@
+import {
+  AbiCodec, estimateGas, ethCall, getBlockByNumber, getChainId, getCode, getMaxPriorityFeePerGas,
+  getTransactionCount, getTransactionReceipt, utf8ToHex, waitForTransactionReceipt,
+  type Address, type Hex
+} from "@tevm/effect"
+import { describe } from "../../network/config.vibe"
+import type { ReviewedCall } from "./calls.ts"
+import { BASE_CHAIN_ID, CONTRACTS, WETH, type KnownToken } from "./registry.ts"
+import {
+  ADDRESS, ZERO_ADDRESS, addressWord, decodeText, encodeText, formatUnits, normalizeBasename, word, wordAddress, words
+} from "./units.ts"
+
+// First-party Base reads for the utilities. Everything here goes through the @tevm/effect
+// `Transport` and the Voltaire Keccak. A call is a selector plus static words, and a result
+// is read word by word, so no value on screen depends on how a codec shapes a tuple.
+//
+// Nothing here signs. The functions that end in `plan` simulate a transaction on Base and
+// price it; the wallet module alone submits it.
+
+/** Every failure a utility reports. `message` is safe to show. */
+export error UtilityError { message: string }
+const fail = (message: string) => new UtilityError({ message })
+
+/** A short, readable reason for any failure. */
+export function reasonOf(cause: unknown): string {
+  const fields = typeof cause === "object" && cause !== null ? cause as Record<string, unknown> : {}
+  if (fields["_tag"] === "UtilityError" && typeof fields["message"] === "string") return fields["message"]
+  const text = describe(cause).message
+  return text.length > 240 ? text.slice(0, 240) + "…" : text
+}
+
+effect function keccak(data: string) {
+  const codec = try AbiCodec
+  return (try codec.keccak256(data as Hex)).toLowerCase()
+}
+
+const selectors = new Map<string, string>()
+effect function selector(signature: string) {
+  const known = selectors.get(signature)
+  if (known !== undefined) return known
+  const value = (try keccak(utf8ToHex(signature))).slice(0, 10)
+  selectors.set(signature, value)
+  return value
+}
+
+/** `eth_call` of `signature` with ABI word arguments already encoded. Returns the raw output. */
+export effect function staticCall(to: string, signature: string, args: ReadonlyArray<string> = []) {
+  const data = (try selector(signature)) + args.join("")
+  const output: string = try ethCall({ to: to as Address, data: data as Hex })
+  return output
+}
+
+export effect function readUint(to: string, signature: string, args: ReadonlyArray<string>, what: string) {
+  const first = words(try staticCall(to, signature, args))[0]
+  if (first === undefined) throw fail(what + " could not be read from " + to + " on Base.")
+  return BigInt("0x" + first)
+}
+
+export effect function readAddress(to: string, signature: string, args: ReadonlyArray<string>, what: string) {
+  const value = wordAddress(words(try staticCall(to, signature, args))[0])
+  if (value === null) throw fail(what + " could not be read from " + to + " on Base.")
+  return value
+}
+
+export effect function readText(to: string, signature: string, what: string) {
+  const value = decodeText(try staticCall(to, signature))
+  if (value === null) throw fail(what + " could not be read from " + to + " on Base.")
+  return value
+}
+
+/** Fail unless the transport serves Base mainnet. Every report starts here. */
+export effect function requireBase() {
+  const chain = try getChainId()
+  if (chain !== BASE_CHAIN_ID) throw fail("The RPC endpoint serves chain " + chain + ", not Base (8453). Nothing was read.")
+}
+
+// ---------------------------------------------------------------------------
+// Addresses and Basenames
+// ---------------------------------------------------------------------------
+
+/** EIP-55 mixed-case form of a lower-case address. */
+export effect function checksumAddress(address: string) {
+  const lower = address.slice(2).toLowerCase()
+  const hash = (try keccak(utf8ToHex(lower))).slice(2)
+  let out = "0x"
+  for (let index = 0; index < 40; index += 1) {
+    const letter = lower.charAt(index)
+    out += parseInt(hash.charAt(index), 16) >= 8 ? letter.toUpperCase() : letter
+  }
+  return out
+}
+
+/**
+ * A typed address, lower-case. Mixed-case input must pass its EIP-55 checksum, so a
+ * mistyped character in a copied address is caught before any money moves.
+ */
+export effect function parseAddress(input: string) {
+  const text = input.trim()
+  if (!ADDRESS.test(text)) throw fail("Enter a 20-byte address: 0x followed by 40 hex characters.")
+  const lower = text.toLowerCase()
+  if (lower === ZERO_ADDRESS) throw fail("The zero address cannot be used.")
+  const body = text.slice(2)
+  if (body !== body.toLowerCase() && body !== body.toUpperCase() && (try checksumAddress(lower)) !== "0x" + body) {
+    throw fail("This address fails its checksum. Check every character against the source.")
+  }
+  return lower
+}
+
+const ROOT = "0x" + "00".repeat(32)
+
+/** ENS namehash of an already normalized name. */
+export effect function namehash(name: string) {
+  let node = ROOT
+  const labels = name === "" ? [] : name.split(".")
+  for (let index = labels.length - 1; index >= 0; index -= 1) {
+    const label = try keccak(utf8ToHex(labels[index] ?? ""))
+    node = try keccak(node + label.slice(2))
+  }
+  return node
+}
+
+let registryAttested = false
+/** The Basenames registry must name the BaseRegistrar as owner of base.eth. */
+effect function attestBasenames() {
+  if (registryAttested) return
+  const node = try namehash("base.eth")
+  const owner = try readAddress(CONTRACTS.basenamesRegistry.address, "owner(bytes32)", [node.slice(2)], "The owner of base.eth")
+  if (owner !== CONTRACTS.basenamesBaseRegistrar.address) {
+    throw fail("The Basenames registry on this RPC does not match the published deployment. No name was resolved.")
+  }
+  registryAttested = true
+}
+
+/** The address a normalized Basename resolves to on Base, or null. */
+export effect function resolveBasename(name: string) {
+  try attestBasenames()
+  const node = (try namehash(name)).slice(2)
+  const resolver = try readAddress(CONTRACTS.basenamesRegistry.address, "resolver(bytes32)", [node], "The resolver of " + name)
+  if (resolver === ZERO_ADDRESS) return null
+  const address = try readAddress(resolver, "addr(bytes32)", [node], "The address of " + name)
+  return address === ZERO_ADDRESS ? null : address
+}
+
+/**
+ * The primary Basename of `address`, or "". A reverse record is only a claim: the name is
+ * returned only when it resolves forward to the same address.
+ */
+export effect function primaryBasename(address: string) {
+  // ENSIP-19 reverse namespace of Base: coin type 0x80000000 | 8453.
+  const root = try namehash("80002105.reverse")
+  const label = try keccak(utf8ToHex(address.slice(2).toLowerCase()))
+  const node = (try keccak(root + label.slice(2))).slice(2)
+  const claimed = decodeText(try staticCall(CONTRACTS.basenamesResolver.address, "name(bytes32)", [node]))
+  if (claimed === null || claimed === "") return ""
+  const name = normalizeBasename(claimed)
+  if (name === null || name !== claimed) return ""
+  return (try resolveBasename(name)) === address ? name : ""
+}
+
+/** An address typed as 0x hex or as a Basename. `name` is "" for a hex address. */
+export effect function resolveTarget(input: string) {
+  const text = input.trim()
+  if (text === "") throw fail("Enter an address or a Basename.")
+  if (/^0x/i.test(text)) return { address: try parseAddress(text), name: "" }
+  const name = normalizeBasename(text)
+  if (name === null) {
+    throw fail("Enter a 0x address or a Basename such as name.base.eth. Names here may use a-z, 0-9 and hyphens.")
+  }
+  const address = try resolveBasename(name)
+  if (address === null) throw fail(name + " does not resolve to an address on Base.")
+  return { address, name }
+}
+
+export interface BasenameRecord {
+  readonly name: string
+  /** Seconds since the epoch, or 0 when the name was never registered. */
+  readonly expires: bigint
+  readonly owner: string | null
+  readonly address: string | null
+  readonly available: boolean
+  /** Wei for one year, read from the RegistrarController. Null when registered or unreadable. */
+  readonly yearPrice: bigint | null
+}
+
+const YEAR = 31536000n
+
+effect function yearPrice(label: string) {
+  return readUint(
+    CONTRACTS.basenamesController.address, "registerPrice(string,uint256)", [word(64n), word(YEAR), encodeText(label)], "The price"
+  ) catch () => null
+}
+
+export effect function basenameRecord(name: string, now: bigint) {
+  try attestBasenames()
+  const label = name.slice(0, -".base.eth".length)
+  const id = (try keccak(utf8ToHex(label))).slice(2)
+  const expires = try readUint(CONTRACTS.basenamesBaseRegistrar.address, "nameExpires(uint256)", [id], "The expiry of " + name)
+  const live = expires > now
+  // ownerOf reverts for an expired or unregistered name.
+  const owner = live
+    ? try readAddress(CONTRACTS.basenamesBaseRegistrar.address, "ownerOf(uint256)", [id], "The owner of " + name)
+    : null
+  const address = live ? try resolveBasename(name) : null
+  const available = (try readUint(
+    CONTRACTS.basenamesController.address, "available(string)", [word(32n), encodeText(label)], "The availability of " + name
+  )) === 1n
+  const price = available ? try yearPrice(label) : null
+  const record: BasenameRecord = { name, expires, owner, address, available, yearPrice: price }
+  return record
+}
+
+// ---------------------------------------------------------------------------
+// Balances and tokens
+// ---------------------------------------------------------------------------
+
+export effect function ethBalance(address: string) {
+  return try readUint(CONTRACTS.multicall3.address, "getEthBalance(address)", [addressWord(address)], "The ETH balance")
+}
+
+export effect function tokenBalance(token: string, owner: string) {
+  return try readUint(token, "balanceOf(address)", [addressWord(owner)], "The token balance")
+}
+
+export effect function allowanceOf(token: string, owner: string, spender: string) {
+  return try readUint(token, "allowance(address,address)", [addressWord(owner), addressWord(spender)], "The allowance")
+}
+
+export interface TokenMeta {
+  readonly address: string
+  readonly name: string
+  readonly symbol: string
+  readonly decimals: number
+  readonly totalSupply: bigint
+}
+
+/** What an ERC-20 contract says about itself. Fails for an address with no code. */
+export effect function tokenMeta(token: string) {
+  if ((try getCode(token as Address)) === "0x") throw fail("No contract is deployed at " + token + " on Base.")
+  const decimals = try readUint(token, "decimals()", [], "The token's decimals")
+  if (decimals > 36n) throw fail("The contract at " + token + " reports " + decimals + " decimals. It is not shown as a token.")
+  const meta: TokenMeta = {
+    address: token,
+    name: try readText(token, "name()", "The token's name"),
+    symbol: try readText(token, "symbol()", "The token's symbol"),
+    decimals: Number(decimals),
+    totalSupply: try readUint(token, "totalSupply()", [], "The token's supply")
+  }
+  return meta
+}
+
+const attested = new Set<string>()
+/** A registry token must report the symbol and decimals its issuer documents. */
+export effect function attestToken(token: KnownToken) {
+  if (attested.has(token.address)) return
+  const symbol = try readText(token.address, "symbol()", token.symbol + "'s symbol")
+  const decimals = try readUint(token.address, "decimals()", [], token.symbol + "'s decimals")
+  if (symbol !== token.symbol || decimals !== BigInt(token.decimals)) {
+    throw fail("The contract at " + token.address + " does not identify itself as " + token.symbol + " on this RPC. Nothing was prepared.")
+  }
+  attested.add(token.address)
+}
+
+/** Whether `owner` owns ERC-721 `id` of `collection` right now. Null when the contract will not say. */
+export effect function ownsNft(collection: string, id: bigint, owner: string) {
+  const holder = readAddress(collection, "ownerOf(uint256)", [word(id)], "The owner") catch () => null
+  return holder === null ? null : holder === owner
+}
+
+export interface AccountSummary {
+  readonly balance: bigint
+  readonly nonce: bigint
+  /** "wallet", "contract" or "delegated" (EIP-7702). */
+  readonly kind: string
+  readonly codeBytes: number
+  readonly delegate: string
+}
+
+export effect function accountSummary(address: string) {
+  const code = (try getCode(address as Address)).toLowerCase()
+  const delegated = /^0xef0100[0-9a-f]{40}$/.test(code)
+  const summary: AccountSummary = {
+    balance: try ethBalance(address),
+    nonce: try getTransactionCount(address as Address, "latest"),
+    kind: code === "0x" ? "wallet" : delegated ? "delegated" : "contract",
+    codeBytes: (code.length - 2) / 2,
+    delegate: delegated ? "0x" + code.slice(8) : ""
+  }
+  return summary
+}
+
+export interface ReceiptSummary {
+  readonly status: string
+  readonly block: bigint
+  readonly from: string | null
+  readonly to: string | null
+}
+
+/** A mined transaction, or null while Base has no receipt for the hash. */
+export effect function receiptSummary(hash: string) {
+  const receipt = try getTransactionReceipt(hash as Hex)
+  if (receipt === null) return null
+  const fields = receipt as unknown as Record<string, unknown>
+  const party = (value: unknown) => typeof value === "string" && ADDRESS.test(value) ? value.toLowerCase() : null
+  const summary: ReceiptSummary = {
+    status: receipt.status === "0x1" ? "succeeded" : "reverted",
+    block: BigInt(receipt.blockNumber),
+    from: party(fields["from"]),
+    to: party(fields["to"])
+  }
+  return summary
+}
+
+// ---------------------------------------------------------------------------
+// Fees
+// ---------------------------------------------------------------------------
+
+export interface Fees {
+  readonly block: bigint
+  /** Wei per gas. */
+  readonly baseFee: bigint
+  readonly tip: bigint
+}
+
+/** The base fee comes from the latest block header: `eth_call` runs with a zero base fee. */
+export effect function feeSnapshot() {
+  const head = try getBlockByNumber("latest")
+  if (head === null) throw fail("Base's latest block is unavailable.")
+  const baseFee = (head as unknown as Record<string, unknown>)["baseFeePerGas"]
+  if (typeof baseFee !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(baseFee)) throw fail("Base's latest block reports no base fee.")
+  const fees: Fees = { block: BigInt(head.number), baseFee: BigInt(baseFee), tip: try getMaxPriorityFeePerGas() }
+  return fees
+}
+
+/**
+ * The most Base can charge for posting `size` transaction bytes to Ethereum, from the
+ * GasPriceOracle predeploy. Null when the oracle does not answer.
+ */
+export effect function l1FeeUpperBound(size: bigint) {
+  return readUint(
+    CONTRACTS.gasPriceOracle.address, "getL1FeeUpperBound(uint256)", [word(size)], "The L1 data fee"
+  ) catch () => null
+}
+
+export interface EthUsd {
+  /** Dollars per ETH with 8 decimals. */
+  readonly price: bigint
+  /** Seconds since the epoch. */
+  readonly updatedAt: bigint
+}
+
+/** Chainlink's ETH / USD answer on Base. The feed must identify itself first. */
+export effect function ethUsd() {
+  const feed = CONTRACTS.ethUsdFeed.address
+  const description = try readText(feed, "description()", "The price feed's description")
+  const decimals = try readUint(feed, "decimals()", [], "The price feed's decimals")
+  if (description !== "ETH / USD" || decimals !== 8n) throw fail("The ETH / USD feed did not identify itself. No dollar value is shown.")
+  const round = words(try staticCall(feed, "latestRoundData()"))
+  if (round.length !== 5) throw fail("The ETH / USD feed returned an unreadable answer. No dollar value is shown.")
+  const price = BigInt("0x" + round[1])
+  if (price === 0n || price >= 1n << 255n) throw fail("The ETH / USD feed returned no price. No dollar value is shown.")
+  const quote: EthUsd = { price, updatedAt: BigInt("0x" + round[3]) }
+  return quote
+}
+
+// ---------------------------------------------------------------------------
+// Reviewed transactions: simulate and price, never send
+// ---------------------------------------------------------------------------
+
+export interface Plan {
+  readonly gas: bigint
+  readonly fees: Fees
+  /** gas × (base fee + priority fee), in wei. */
+  readonly execution: bigint
+  readonly l1Fee: bigint | null
+  /** The account's ETH before the transaction. */
+  readonly eth: bigint
+}
+
+/**
+ * Simulate `call` from `from` on Base and price it at the current fees. Fails, before any
+ * wallet prompt, when the call would revert or the account cannot pay for it.
+ */
+export effect function planCall(from: string, call: ReviewedCall) {
+  const value = BigInt(call.value)
+  const eth = try ethBalance(from)
+  if (eth < value) {
+    throw fail("This account holds " + formatUnits(eth, 18) + " ETH, less than the " + formatUnits(value, 18) + " ETH this needs.")
+  }
+  const transaction = { from: from as Address, to: call.to as Address, value, data: call.data as Hex }
+  try Effect.mapError(ethCall(transaction), cause =>
+    fail("Base rejected a simulation of this transaction, so your wallet was not opened: " + reasonOf(cause)))
+  const gas = try Effect.mapError(estimateGas(transaction), cause =>
+    fail("Base could not estimate gas for this transaction, so your wallet was not opened: " + reasonOf(cause)))
+  const fees = try feeSnapshot()
+  const l1Fee = try l1FeeUpperBound(BigInt((call.data.length - 2) / 2 + 120))
+  const execution = gas * (fees.baseFee + fees.tip)
+  if (eth < value + execution + (l1Fee ?? 0n)) {
+    throw fail(
+      "This account holds " + formatUnits(eth, 18) + " ETH. That does not cover " + formatUnits(value, 18) +
+      " ETH plus the estimated network fee of " + formatUnits(execution + (l1Fee ?? 0n), 18) + " ETH."
+    )
+  }
+  const plan: Plan = { gas, fees, execution, l1Fee, eth }
+  return plan
+}
+
+/** Wait for Base to mine `hash`. Returns "confirmed", "reverted" or "pending" after about two minutes. */
+export effect function awaitReceipt(hash: string) {
+  const receipt = waitForTransactionReceipt(hash as Hex, { pollInterval: "2 seconds", maxAttempts: 60 }) catch () => null
+  if (receipt === null) return "pending"
+  return receipt.status === "0x1" ? "confirmed" : "reverted"
+}
+
+// ---------------------------------------------------------------------------
+// Aave V3
+// ---------------------------------------------------------------------------
+
+let aaveAttested = false
+effect function attestAave() {
+  if (aaveAttested) return
+  const provider = try readAddress(CONTRACTS.aavePool.address, "ADDRESSES_PROVIDER()", [], "Aave's address provider")
+  const pool = try readAddress(CONTRACTS.aaveAddressesProvider.address, "getPool()", [], "Aave's pool")
+  if (provider !== CONTRACTS.aaveAddressesProvider.address || pool !== CONTRACTS.aavePool.address) {
+    throw fail("The Aave V3 contracts on this RPC do not match the published Base deployment. No rate is shown.")
+  }
+  aaveAttested = true
+}
+
+export interface AaveReserve {
+  /** Ray (1e27) annual rates, exactly as the pool stores them. */
+  readonly supplyRate: bigint
+  readonly borrowRate: bigint
+  readonly aToken: string
+  readonly debtToken: string
+  /** Underlying units held by suppliers: the aToken's total supply. */
+  readonly supplied: bigint
+}
+
+/** `Pool.getReserveData(asset)`, or null when Aave does not list the asset on Base. */
+export effect function aaveReserve(asset: string) {
+  try attestAave()
+  const data = words(try staticCall(CONTRACTS.aavePool.address, "getReserveData(address)", [addressWord(asset)]))
+  if (data.length < 15) throw fail("Aave returned unreadable reserve data. No rate is shown.")
+  const aToken = wordAddress(data[8])
+  const debtToken = wordAddress(data[10])
+  if (aToken === null || debtToken === null) throw fail("Aave returned unreadable reserve data. No rate is shown.")
+  if (aToken === ZERO_ADDRESS) return null
+  const underlying = try readAddress(aToken, "UNDERLYING_ASSET_ADDRESS()", [], "The aToken's underlying asset")
+  if (underlying !== asset) throw fail("Aave's reserve data does not match this asset. No rate is shown.")
+  const reserve: AaveReserve = {
+    supplyRate: BigInt("0x" + data[2]),
+    borrowRate: BigInt("0x" + data[4]),
+    aToken,
+    debtToken,
+    supplied: try readUint(aToken, "totalSupply()", [], "The supplied total")
+  }
+  return reserve
+}
+
+export interface AaveAccount {
+  /** Dollars with 8 decimals, priced by Aave's oracle. */
+  readonly collateral: bigint
+  readonly debt: bigint
+  readonly available: bigint
+  /** Basis points. */
+  readonly liquidationThreshold: bigint
+  readonly ltv: bigint
+  /** 1e18 scale. Meaningless without debt. */
+  readonly healthFactor: bigint
+}
+
+export effect function aaveAccount(user: string) {
+  try attestAave()
+  const data = words(try staticCall(CONTRACTS.aavePool.address, "getUserAccountData(address)", [addressWord(user)]))
+  if (data.length !== 6) throw fail("Aave returned unreadable account data.")
+  const at = (index: number) => BigInt("0x" + (data[index] ?? "0"))
+  const account: AaveAccount = {
+    collateral: at(0), debt: at(1), available: at(2), liquidationThreshold: at(3), ltv: at(4), healthFactor: at(5)
+  }
+  return account
+}
+
+// ---------------------------------------------------------------------------
+// Uniswap v3
+// ---------------------------------------------------------------------------
+
+export const FEE_TIERS: ReadonlyArray<bigint> = [100n, 500n, 3000n, 10000n]
+
+let uniswapAttested = false
+effect function attestUniswap() {
+  if (uniswapAttested) return
+  const quoterFactory = try readAddress(CONTRACTS.uniswapQuoterV2.address, "factory()", [], "The quoter's factory")
+  const quoterWeth = try readAddress(CONTRACTS.uniswapQuoterV2.address, "WETH9()", [], "The quoter's WETH")
+  const positionsFactory = try readAddress(CONTRACTS.uniswapPositions.address, "factory()", [], "The position manager's factory")
+  if (quoterFactory !== CONTRACTS.uniswapV3Factory.address || positionsFactory !== CONTRACTS.uniswapV3Factory.address || quoterWeth !== WETH.address) {
+    throw fail("The Uniswap v3 contracts on this RPC do not match the published Base deployment. No quote is shown.")
+  }
+  uniswapAttested = true
+}
+
+/** The pool of a pair at one fee tier, or null. */
+export effect function poolOf(a: string, b: string, fee: bigint) {
+  try attestUniswap()
+  const pool = try readAddress(
+    CONTRACTS.uniswapV3Factory.address, "getPool(address,address,uint24)", [addressWord(a), addressWord(b), word(fee)], "The pool"
+  )
+  return pool === ZERO_ADDRESS ? null : pool
+}
+
+export interface PoolQuote {
+  readonly fee: bigint
+  readonly pool: string
+  readonly amountOut: bigint
+}
+
+/**
+ * What each existing pool of the pair returns for `amountIn` right now, from QuoterV2.
+ * A tier whose pool cannot fill the amount is left out.
+ */
+export effect function quoteExactInput(tokenIn: string, tokenOut: string, amountIn: bigint) {
+  const quotes: PoolQuote[] = []
+  for (const fee of FEE_TIERS) {
+    const pool = try poolOf(tokenIn, tokenOut, fee)
+    if (pool === null) continue
+    const output = staticCall(
+      CONTRACTS.uniswapQuoterV2.address, "quoteExactInputSingle((address,address,uint256,uint24,uint160))",
+      [addressWord(tokenIn), addressWord(tokenOut), word(amountIn), word(fee), word(0n)]
+    ) catch () => "0x"
+    const first = words(output)[0]
+    if (first === undefined) continue
+    const amountOut = BigInt("0x" + first)
+    if (amountOut > 0n) quotes.push({ fee, pool, amountOut })
+  }
+  return quotes
+}
+
+export interface PoolState {
+  readonly fee: bigint
+  readonly pool: string
+  readonly liquidity: bigint
+  readonly sqrtPriceX96: bigint
+}
+
+/** Every pool of the pair with its in-range liquidity and current price. */
+export effect function poolStates(a: string, b: string) {
+  const states: PoolState[] = []
+  for (const fee of FEE_TIERS) {
+    const pool = try poolOf(a, b, fee)
+    if (pool === null) continue
+    states.push({
+      fee, pool,
+      liquidity: try readUint(pool, "liquidity()", [], "The pool's liquidity"),
+      sqrtPriceX96: try readUint(pool, "slot0()", [], "The pool's price")
+    })
+  }
+  return states
+}
+
+export effect function positionCount(owner: string) {
+  try attestUniswap()
+  return try readUint(CONTRACTS.uniswapPositions.address, "balanceOf(address)", [addressWord(owner)], "The position count")
+}
+
+// ---------------------------------------------------------------------------
+// Native bridge
+// ---------------------------------------------------------------------------
+
+/** An address getter a contract may not implement. */
+effect function optionalAddress(to: string, signature: string) {
+  return readAddress(to, signature, [], "The value") catch () => null
+}
+
+/**
+ * The Ethereum token an OP Stack bridged token maps to, or null when the token was not
+ * minted by Base's native bridge. Both generations of the bridged-token interface are read.
+ */
+export effect function nativeBridgeRoute(token: string) {
+  let bridge = try optionalAddress(token, "bridge()")
+  if (bridge === null) bridge = try optionalAddress(token, "l2Bridge()")
+  if (bridge !== CONTRACTS.l2StandardBridge.address) return null
+  let remote = try optionalAddress(token, "remoteToken()")
+  if (remote === null) remote = try optionalAddress(token, "l1Token()")
+  return remote === null || remote === ZERO_ADDRESS ? null : remote
+}

@@ -1,0 +1,474 @@
+import { nativeArcade, utilityUrl } from "./native.ts"
+import { Command, Component, Head, UiSchema } from "@effect/ui"
+import { Button } from "@effect/ui-kit"
+import { Html } from "@effect/ui/html"
+import type { HomeView, Intent } from "./store.ts"
+import { home, SYNC } from "./store.ts"
+
+// The wallet home. The model is the store's view plus the library search field, which stays
+// in the component so typing never waits on the store. Every other press becomes an Intent;
+// StoreTurn hands it to the store and the store's next view comes back as Synced.
+// Navigation is plain links to `#/…`; the store follows the hash.
+
+schema Load = "idle" | "loading" | "ready" | "failed"
+schema Provider { id: string; name: string }
+schema LibraryItem { id: string; name: string; category: string; description: string; href: string }
+
+const IntentSchema = Schema.Struct({
+  kind: Schema.Literals([
+    "sync", "continue-web", "cycle-theme", "skip-to-content", "check-release", "discover",
+    "connect", "disconnect", "refresh", "copy-address", "load-library", "retry-outlet"
+  ]),
+  id: Schema.String
+})
+
+const HomeViewSchema = Schema.Struct({
+  rev: Schema.Number,
+  route: Schema.Literals(["welcome", "home", "explorer", "app", "away"]),
+  online: Schema.Boolean,
+  theme: Schema.Literals(["system", "light", "dark"]),
+  copied: Schema.Boolean,
+  release: Schema.Struct({
+    phase: Schema.Literals(["checking", "available", "external", "missing", "unknown"]),
+    url: Schema.String,
+    detail: Schema.String
+  }),
+  wallet: Schema.Struct({
+    phase: Load,
+    address: Schema.String,
+    chain: Schema.String,
+    onBase: Schema.Boolean,
+    balance: Schema.String,
+    error: Schema.String,
+    pending: Schema.Boolean,
+    action: Schema.Literals(["", "discover", "connect", "disconnect", "refresh"]),
+    providers: Schema.Array(Provider)
+  }),
+  library: Schema.Struct({ phase: Load, items: Schema.Array(LibraryItem) }),
+  outlet: Schema.Struct({ phase: Load, title: Schema.String, category: Schema.String, error: Schema.String })
+})
+
+const HomeModel = Schema.Struct({
+  busy: Schema.Boolean,
+  query: Schema.String,
+  category: Schema.String,
+  view: HomeViewSchema
+})
+
+export const HomeMessage = UiSchema.TaggedEnum({
+  Requested: { intent: IntentSchema },
+  Synced: { view: HomeViewSchema },
+  Superseded: {},
+  Searched: { query: Schema.String },
+  Filtered: { category: Schema.String }
+})
+export type HomeMessage = typeof HomeMessage.Type
+
+const request = (kind: Intent["kind"], id = "") => HomeMessage.Requested({ intent: { kind, id } })
+
+// The schema and the store's plain type must describe the same view.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
+export const viewMatchesStore: Same<typeof HomeViewSchema.Type, HomeView> = true
+export const intentMatchesStore: Same<typeof IntentSchema.Type, Intent> = true
+
+export class StoreTurn extends Command.Service<StoreTurn>()(
+  "arcade/HomeTurn",
+  {
+    args: { afterRev: Schema.Number, intent: IntentSchema },
+    success: HomeMessage,
+    mode: "switch"
+  }
+) {
+  static readonly layer = this.toLayer(
+    effect ({ afterRev, intent }) => {
+      const view = try Effect.promise((signal) => home().turn(intent, afterRev, signal))
+      return view === null ? HomeMessage.Superseded() : HomeMessage.Synced({ view })
+    }
+  )
+}
+
+const ALL = "All"
+
+/** Items that match the search text and the chosen category, in library order. */
+export function matchLibrary<T extends { name: string; category: string; description: string }>(
+  items: ReadonlyArray<T>, query: string, category: string
+): ReadonlyArray<T> {
+  const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "")
+  return items.filter((item) => {
+    if (category !== ALL && item.category !== category) return false
+    const text = `${item.name} ${item.category} ${item.description}`.toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}
+
+// The slab's nine cells: 1 is a ring, 2 a cross, 3 a lit cell.
+const ART_CELLS = [0, 1, 0, 2, 3, 0, 0, 2, 1]
+
+export const HomeNoDeps = Html.component({
+  name: "Home",
+  model: HomeModel,
+  message: HomeMessage,
+  restore: false
+}).make({
+  init: ($) => {
+    const view = home().snapshot()
+    return $.set({ busy: false, query: "", category: ALL, view })
+      .run(StoreTurn.make({ afterRev: view.rev, intent: SYNC }))
+  },
+  update: {
+    Requested: ($, { intent }) =>
+      $.evolve({ busy: true }).run(StoreTurn.make({ afterRev: $.model.view.rev, intent })),
+    Synced: ($, { view }) =>
+      $.evolve({ busy: false, view: () => view }).run(StoreTurn.make({ afterRev: view.rev, intent: SYNC })),
+    Superseded: ($) => $.evolve({ busy: (busy) => busy }),
+    Searched: ($, { query }) => $.evolve({ query }),
+    Filtered: ($, { category }) => $.evolve({ category })
+  },
+  head: ({ model }) => {
+    const view = model.view
+    const page = view.route === "welcome" ? "Welcome"
+      : view.route === "home" ? "Wallet"
+      : view.route === "explorer" ? "Explorer"
+      : view.route === "app" ? (view.outlet.title === "" ? "App" : view.outlet.title)
+      : "Games"
+    return [Head.title(`${page} · Base Arcade`)]
+  },
+  view: (h, model) => {
+    const view = model.view
+    const wallet = view.wallet
+    const connected = wallet.address !== ""
+
+    const press = (label: string, tone: string, message: HomeMessage, disabled = false) =>
+      Button(h, { onPress: message, props: { disabled } }).class(`btn ${tone}`).children(label)
+    const alert = (text: string) => text === "" ? [] : [h.p.class("error").attr("role", "alert").children(text)]
+
+    // ---- Art: an isometric arcade tile, drawn with CSS only -------------------
+
+    const art = (size: string) =>
+      h.div.class(`hm-art hm-art-${size}`).attr("aria-hidden", "true").children(
+        h.div.class("hm-iso").children(
+          h.div.class("hm-slab").children(
+            ...ART_CELLS.map((mark) => h.span.class(`hm-cell hm-cell-${mark}`).children())
+          ),
+          h.div.class("hm-coin").children(h.span.class("hm-coin-face").children())
+        )
+      )
+
+    // ---- Shell ----------------------------------------------------------------
+
+    const link = (route: string, label: string, href: string) =>
+      h.a.class("hm-tab").attr("href", href).attr("aria-current", view.route === route ? "page" : "false").children(label)
+
+    const bar = h.header.class("hm-bar").children(
+      h.a.class("hm-wordmark").attr("href", "#/").attr("aria-label", "Base Arcade, home").children(
+        h.span.class("hm-glyph").attr("aria-hidden", "true").children(),
+        h.span.class("hm-wordmark-base").children("Base"),
+        h.span.class("hm-wordmark-arcade").children("Arcade")
+      ),
+      ...(view.route === "welcome" ? [] : [
+        h.nav.class("hm-tabs").attr("aria-label", "Sections").children(
+          link("home", "Wallet", "#/"),
+          link("explorer", "Explorer", "#/explorer"),
+          link("away", "Games", "#/games")
+        )
+      ]),
+      Button(h, { onPress: request("cycle-theme") })
+        .class("btn btn-quiet hm-theme")
+        .attr("aria-label", `Theme: ${view.theme}. Change theme.`)
+        .children(view.theme === "system" ? "Auto" : view.theme === "light" ? "Light" : "Dark")
+    )
+
+    const offline = view.online ? [] : [
+      h.p.class("hm-offline").attr("role", "status").children(
+        "You are offline. Pages already opened on this device keep working. Balances and downloads need a connection."
+      )
+    ]
+
+    // ---- First run --------------------------------------------------------------
+
+    const welcome = () => {
+      const release = view.release
+      const live = release.phase === "available" || release.phase === "external"
+      const label = [h.span.children("Download for Mac"), h.span.class("hm-cta-sub").children(" (Apple silicon)")]
+      const download = live
+        ? (release.phase === "external"
+          ? h.a.class("btn btn-primary hm-cta").attr("href", release.url).attr("rel", "noopener").children(...label)
+          : h.a.class("btn btn-primary hm-cta").attr("href", release.url).attr("download", "").children(...label))
+        // Not a link yet: the archive is unconfirmed or unpublished. It keeps its place in the tab order.
+        : h.a.class("btn btn-primary hm-cta").attr("role", "link").attr("aria-disabled", "true").attr("tabindex", "0")
+          .attr("aria-describedby", "hm-release-note").children(...label)
+      const note = release.phase === "checking" ? "Checking that the download is published."
+        : release.phase === "available" ? ["Zip archive for macOS on Apple silicon.", release.detail].filter((part) => part !== "").join(" ")
+        : release.phase === "external" ? `Opens the release on ${release.detail}.`
+        : release.phase === "missing" ? "The Mac app is not published yet. The web app is ready now."
+        : view.online ? "The download could not be checked, so this link may not work yet."
+        : "You are offline. The download needs a connection."
+      const recheck = release.phase === "missing" || release.phase === "unknown"
+        ? [press("Check again", "btn-quiet hm-inline", request("check-release"))]
+        : []
+      return [
+        h.main.class("hm-page hm-welcome").attr("id", "hm-main").children(
+          h.div.class("hm-welcome-copy").children(
+            h.h1.class("hm-display").attr("data-heading", "welcome").attr("tabindex", "-1")
+              .children("Your arcade on Base."),
+            h.p.class("hm-lede").children(
+              "Send USDC, explore a block, or play a game."
+            ),
+            h.div.class("hm-choices").attr("role", "group").attr("aria-label", "How to open Base Arcade").children(
+              h.section.class("hm-choice").attr("aria-labelledby", "hm-choice-mac").children(
+                h.h2.attr("id", "hm-choice-mac").children("Mac app"),
+                h.p.class("muted").children("Create or restore a wallet on your Mac."),
+                download,
+                h.p.class("hm-note").attr("id", "hm-release-note").attr("role", "status").children(note, ...recheck)
+              ),
+              h.section.class("hm-choice").attr("aria-labelledby", "hm-choice-web").children(
+                h.h2.attr("id", "hm-choice-web").children("Web"),
+                h.p.class("muted").children("Explore now. Connect your wallet when you need it."),
+                press("Continue on web", "hm-cta hm-cta-web", request("continue-web"))
+              )
+            ),
+
+          ),
+          art("lg")
+        )
+      ]
+    }
+
+    // ---- Wallet -------------------------------------------------------------------
+
+    const walletBody = () => {
+      if (wallet.phase === "idle" || wallet.phase === "loading") {
+        return [h.p.class("muted").attr("role", "status").children("Looking for wallets in this browser.")]
+      }
+      if (wallet.phase === "failed") {
+        return [
+          ...alert(wallet.error === "" ? "The wallet could not load." : wallet.error),
+          h.div.class("row").children(press("Try again", "", request("discover")))
+        ]
+      }
+      const waiting = wallet.pending || wallet.action === "connect"
+      if (!connected) {
+        if (waiting) {
+          return [
+            h.p.class("hm-wait").attr("role", "status").children(
+              h.span.class("chip chip-pending").children("Pending"),
+              " Waiting for your wallet. Approve or reject the request there."
+            )
+          ]
+        }
+        if (wallet.providers.length === 0) {
+          return [
+            h.p.children("No wallet was found in this browser."),
+            h.p.class("muted").children(
+              "Use your wallet’s in-app browser, or install a browser wallet."
+            ),
+            ...alert(wallet.error),
+            h.div.class("row").children(
+              h.a.class("btn hm-linkbtn").attr("href","https://metamask.io/download/").attr("target","_blank").attr("rel","noopener noreferrer").children("Get MetaMask"),
+              press(wallet.action === "discover" ? "Looking" : "Look again", "btn-quiet", request("discover"), wallet.action === "discover")
+            )
+          ]
+        }
+        return [
+          h.p.class("muted").children("Nothing is shared until you approve the request in your wallet."),
+          ...alert(wallet.error),
+          h.div.class("row").attr("role", "group").attr("aria-label", "Wallets found in this browser").children(
+            ...wallet.providers.map((provider, index) =>
+              press(`Connect ${provider.name}`, index === 0 ? "btn-primary" : "", request("connect", provider.id))
+            )
+          )
+        ]
+      }
+      const reading = wallet.pending || wallet.action === "refresh"
+      const balance = wallet.balance !== ""
+        ? h.p.class("hm-balance").children(
+          h.span.class("hm-balance-value").children(wallet.balance),
+          h.span.class("hm-balance-unit").children(" ETH")
+        )
+        : h.p.class("hm-balance hm-balance-empty").children(
+          reading ? "Reading balance…" : wallet.error !== "" ? "Balance unavailable" : "Balance unavailable"
+        )
+      return [
+        h.div.class("hm-figure").attr("aria-live", "polite").children(
+          h.p.class("hm-figure-label").children(
+            "Balance",
+            h.span.class(`chip${wallet.onBase ? " chip-confirmed" : ""}`).children(wallet.chain === "" ? "Unknown network" : wallet.chain)
+          ),
+          balance
+        ),
+        h.p.class("hm-address").children(
+          h.span.class("hm-address-label").children("Address"),
+          h.code.class("hm-address-value").children(wallet.address)
+        ),
+        ...(wallet.onBase ? [] : [
+          h.p.class("hm-warn").attr("role", "status").children(
+            wallet.chain === ""
+              ? "This wallet did not report its network. Arcade tables settle on Base."
+              : `This wallet is on ${wallet.chain}. Arcade tables settle on Base. Switch networks in your wallet.`
+          )
+        ]),
+        ...alert(wallet.error),
+        h.div.class("row").children(
+          press(reading ? "Refreshing" : wallet.error !== "" ? "Try again" : "Refresh balance", "", request("refresh"), reading),
+          press(view.copied ? "Copied" : "Copy address", "", request("copy-address")),
+          press(wallet.action === "disconnect" ? "Disconnecting" : "Disconnect", "btn-quiet", request("disconnect"), wallet.action === "disconnect")
+        )
+      ]
+    }
+
+    const hero = h.section.class("hm-hero").attr("aria-labelledby", "hm-wallet-title").children(
+      h.div.class("hm-hero-main").children(
+        h.p.class("hm-eyebrow").children("Base Mainnet"),
+        h.h1.class("hm-title").attr("id", "hm-wallet-title").attr("data-heading", "home").attr("tabindex", "-1")
+          .children(nativeArcade || connected ? "Your wallet" : "Connect a wallet"),
+        ...(nativeArcade ? [h.a.class("btn btn-primary hm-linkbtn").attr("href","tevm-arcade://wallet").children("Open wallet")] : walletBody())
+      ),
+      art("sm")
+    )
+
+    // ---- Quick actions --------------------------------------------------------------
+
+    const action = (href: string, title: string, detail: string) =>
+      h.li.children(
+        h.a.class("hm-action").attr("href", href).children(
+          h.span.class("hm-action-title").children(title),
+          h.span.class("hm-action-detail").children(detail)
+        )
+      )
+
+    const actions = h.section.class("hm-block").attr("aria-labelledby", "hm-actions-title").children(
+      h.h2.attr("id", "hm-actions-title").children("Quick actions"),
+      h.ul.class("hm-actions").children(
+        action(utilityUrl("send"), "Send", "Pay in ETH or USDC"),
+        action(utilityUrl("receive"), "Receive", "Share your Base address"),
+        action("#/apps/swap", "Swap", "Quote a token trade"),
+        action("#/explorer", "Explorer", "Find a block or transaction")
+      )
+    )
+
+    // ---- App library -----------------------------------------------------------------
+
+    const library = () => {
+      const items = view.library.items
+      const categories = [ALL, ...new Set(items.map((item) => item.category))]
+      const category = categories.includes(model.category) ? model.category : ALL
+      const shown = matchLibrary(items, model.query, category)
+      const filtered = model.query.trim() !== "" || category !== ALL
+      const loading = view.library.phase === "idle" || view.library.phase === "loading"
+      const count = loading ? "Loading apps"
+        : filtered ? `${shown.length} of ${items.length} apps`
+        : `${items.length} apps`
+      const body = loading && items.length === 0 ? []
+        : shown.length === 0
+        ? [
+          h.div.class("hm-empty").children(
+            h.p.children(model.query.trim() === "" ? `No apps in ${category}.` : `No apps match “${model.query.trim()}”.`),
+            h.div.class("row").children(
+              ...(model.query === "" ? [] : [press("Clear search", "", HomeMessage.Searched({ query: "" }))]),
+              ...(category === ALL ? [] : [press("Show all categories", "", HomeMessage.Filtered({ category: ALL }))])
+            )
+          )
+        ]
+        : [
+          h.ul.class("hm-apps").children(
+            ...shown.map((item) =>
+              h.li.children(
+                h.a.class("hm-app").attr("href", item.href).attr("data-app", item.id).children(
+                  h.span.class("hm-app-mark").attr("aria-hidden", "true").children(item.name.slice(0, 1).toUpperCase()),
+                  h.span.class("hm-app-text").children(
+                    h.span.class("hm-app-name").children(item.name),
+                    h.span.class("hm-app-category").children(item.category),
+                    h.span.class("hm-app-detail").children(item.description)
+                  )
+                )
+              )
+            )
+          )
+        ]
+      return h.section.class("hm-block").attr("aria-labelledby", "hm-library-title").children(
+        h.div.class("hm-block-head").children(
+          h.h2.attr("id", "hm-library-title").children("App library"),
+          h.p.class("hm-count").attr("role", "status").children(count)
+        ),
+        h.div.class("hm-search").children(
+          h.input.value(model.query)
+            .attr("id", "hm-search").attr("type", "search").attr("aria-label", "Search apps")
+            .attr("placeholder", "Search apps").attr("autocomplete", "off").attr("spellcheck", "false")
+            .on("input", ({ value }) => HomeMessage.Searched({ query: value })),
+          // The "/" key focuses the field; see `HomeStore.shortcut`.
+          h.span.class("hm-key").attr("aria-hidden", "true").children("/")
+        ),
+        ...(categories.length < 3 ? [] : [
+          h.div.class("hm-filters").attr("role", "group").attr("aria-label", "Filter by category").children(
+            ...categories.map((name) =>
+              Button(h, { onPress: HomeMessage.Filtered({ category: name }) })
+                .class("hm-filter")
+                .attr("aria-pressed", name === category ? "true" : "false")
+                .children(name)
+            )
+          )
+        ]),
+        ...(view.library.phase === "failed" ? [
+          h.div.class("hm-fault").children(
+            h.p.class("error").attr("role", "alert").children(
+              view.online ? "The utilities could not load." : "You are offline and the utilities have not been loaded on this device yet."
+            ),
+            press("Try again", "", request("load-library"))
+          )
+        ] : []),
+        ...body
+      )
+    }
+
+    const footer = h.nav.class("hm-footer").attr("aria-label", "More").children(
+      ...(nativeArcade ? [] : [h.a.attr("href", "#/welcome").children("Get the Mac app")]),
+      h.a.attr("href", "#/explorer").children("Explorer"),
+      h.a.attr("href", "#/games").children("Games")
+    )
+
+    // ---- A utility or the explorer: this header sits above the outlet ----------------
+
+    const appHead = () => {
+      const outlet = view.outlet
+      const name = outlet.title === "" ? (view.route === "explorer" ? "Explorer" : "App") : outlet.title
+      return [
+        h.div.class("hm-apphead").children(
+          h.a.class("hm-back").attr("href", "#/").children("Wallet and apps"),
+          h.div.class("hm-apphead-title").children(
+            h.h1.class("hm-title").attr("data-heading", view.route).attr("tabindex", "-1").children(name),
+            ...(outlet.category === "" ? [] : [h.span.class("chip").children(outlet.category)])
+          ),
+          ...(outlet.phase === "loading" ? [h.p.class("muted").attr("role", "status").children(`Opening ${name}.`)] : []),
+          ...(outlet.phase === "failed" ? [
+            ...alert(outlet.error === "" ? "This page could not open." : outlet.error),
+            h.div.class("row").children(
+              press("Try again", "", request("retry-outlet")),
+              h.a.class("btn btn-quiet hm-linkbtn").attr("href", "#/").children("Back to the library")
+            )
+          ] : [])
+        )
+      ]
+    }
+
+    const page = view.route === "welcome" ? welcome()
+      : view.route === "home" ? [
+        h.main.class("hm-page").attr("id", "hm-main").children(hero, actions, library(), footer)
+      ]
+      : view.route === "away" ? [
+        h.main.class("hm-page").attr("id", "hm-main").children(
+          h.p.class("muted").attr("role", "status").children("Opening games."),
+          h.a.attr("href", "#/").children("Back to the wallet")
+        )
+      ]
+      : appHead()
+
+    return h.div.class("hm-frame").attr("data-route", view.route).attr("aria-busy", model.busy ? "true" : "false").children(
+      Button(h, { onPress: request("skip-to-content") }).class("btn hm-skip").children("Skip to content"),
+      bar,
+      ...offline,
+      ...page
+    )
+  }
+})
+
+export const Home = HomeNoDeps.pipe(Component.provide(StoreTurn.layer))

@@ -8,13 +8,15 @@
  * holds no game state and knows no rules.
  *
  * raylib keeps one window per program instance, so each stage instantiates
- * the compiled module once with its own canvas. The module is fetched and
- * compiled a single time.
+ * the compiled module once with its own canvas. The module is fetched,
+ * checked against its build pin and compiled a single time.
  *
  * Rendering is on demand: a frame is drawn only after an update, a resize, a
  * hover change or while a short transition runs. `dispose` closes the raylib
  * window and releases the listeners, the observer and the WebGL context.
  */
+import { rendererScript, rendererWasm } from "virtual:arcade-pins"
+import { fetchPinned } from "../../runtime/pinned.mjs"
 import type { GameKind } from "../port.ts"
 
 /** An authored scene: `0x` then one to 128 records of eight bytes. */
@@ -78,19 +80,34 @@ const CANVAS_STYLE = "display:block;width:100%;height:100%;touch-action:manipula
 
 let runtime: Promise<Runtime> | null = null
 
-/** Fetches the Emscripten factory and compiles the wasm once for all stages. */
+/**
+ * Imports the Emscripten factory from bytes that match its pin.
+ *
+ * The module lives in `public/`, which Vite serves but does not bundle, so no bundled import
+ * covers it. Importing the verified bytes from a blob leaves no second fetch between the check
+ * and the execution. The factory resolves nothing against its own URL: the stage hands it the
+ * compiled wasm through `instantiateWasm`.
+ */
+const importPinned = async (url: URL, pin: string): Promise<{ readonly default: Factory }> => {
+  const source = URL.createObjectURL(new Blob([await fetchPinned(url, pin)], { type: "text/javascript" }))
+  try {
+    return await import(/* @vite-ignore */ source)
+  } finally {
+    URL.revokeObjectURL(source)
+  }
+}
+
+/**
+ * Fetches the Emscripten factory and compiles the wasm once for all stages. Both are checked
+ * against the pins compiled into this bundle before any of their code runs. A mismatch rejects,
+ * and the table falls back to its accessible controls.
+ */
 const loadRuntime = (): Promise<Runtime> => {
   if (runtime !== null) return runtime
   const base = new URL(`${import.meta.env.BASE_URL}raylib/`, location.href)
   const loading = (async (): Promise<Runtime> => {
-    // The module lives in `public/`, which Vite serves but does not bundle.
-    const script: Promise<{ readonly default: Factory }> = import(
-      /* @vite-ignore */ new URL("arcade.mjs", base).href
-    )
-    const binary = fetch(new URL("arcade.wasm", base)).then(async (response) => {
-      if (!response.ok) throw new Error(`arcade.wasm: ${response.status}`)
-      return WebAssembly.compile(await response.arrayBuffer())
-    })
+    const script = importPinned(new URL("arcade.mjs", base), rendererScript)
+    const binary = fetchPinned(new URL("arcade.wasm", base), rendererWasm).then((bytes) => WebAssembly.compile(bytes))
     const [{ default: factory }, wasm] = await Promise.all([script, binary])
     return { factory, wasm }
   })()

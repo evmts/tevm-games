@@ -1,0 +1,154 @@
+import { href } from "./model.vibe"
+import {
+  getBalance, getBlockByHash, getBlockByNumber, getChainId, getTransactionByHash, getTransactionCount, getTransactionReceipt,
+  type Address, type Hex, type BlockObject, type TransactionObject, type ReceiptObject
+} from "@tevm/effect"
+import { Unit } from "voltaire-effect/primitives"
+import { cell, field, report } from "./model.vibe"
+import { parseRoute, type ExplorerRoute } from "./route.ts"
+
+export error ExplorerError { message: string }
+const error = (message:string) => new ExplorerError({message})
+const BLOCKS = 8n
+const ROWS = 25
+effect function integer(value:string) {
+  return try Effect.try({try:()=>BigInt(value),catch:()=>error("Base RPC returned an invalid quantity.")})
+}
+effect function count(value:string) {
+  return (try integer(value)).toLocaleString("en-US")
+}
+effect function date(hex:string) {
+  const stamp = try integer(hex)
+  return try Effect.try({try:()=>new Date(Number(stamp)*1000).toISOString().replace("T"," ").replace(".000Z"," UTC"),catch:()=>error("Invalid block timestamp.")})
+}
+effect function blockLink(hex:string) {
+  const number = try integer(hex)
+  return cell("#" + number.toLocaleString("en-US"),href(number.toString()))
+}
+const addressLink = (value:string | null) => value ? cell(value,href(value)) : cell("Contract creation")
+effect function wei(value:string) {
+  return (try Unit.formatEther(try integer(value))) + " ETH"
+}
+const pages = (route:ExplorerRoute, top:bigint, bottom:bigint, safe:bigint) => [
+  ...(top < safe ? [cell("Newer blocks",href(route.query,{before:top + BLOCKS > safe ? safe : top + BLOCKS}))] : []),
+  ...(bottom > 0n ? [cell("Older blocks",href(route.query,{before:bottom-1n}))] : [])
+]
+function pagination(query:string, page:number, size:number) {
+  return [
+    ...(page > 1 ? [cell("Previous page",href(query,{page:page-1}))] : []),
+    ...(page*ROWS < size ? [cell("Next page",href(query,{page:page+1}))] : [])
+  ]
+}
+
+effect function transferRow(tx:TransactionObject) {
+  return [cell(tx.hash,href(tx.hash)),addressLink(tx.from),addressLink(tx.to),cell(try wei(tx.value))]
+}
+
+effect function loadRange(route:ExplorerRoute) {
+  const head = try getBlockByNumber("safe")
+  if (!head) throw error("The Base RPC has no safe block yet.")
+  const safe = try integer(head.number)
+  const top = route.before ?? safe
+  if (top > safe) throw error("This range is above the latest safe Base block.")
+  const bottom = top >= BLOCKS ? top-BLOCKS+1n : 0n
+  const heights:bigint[] = []
+  for (let h = top; h >= bottom; h--) heights.push(h)
+  const navigation = pages(route,top,bottom,safe)
+  if (!route.query) {
+    const blocks = try Effect.forEach(heights, h => h === safe ? Effect.succeed(head) : getBlockByNumber(h), {concurrency:2})
+    const rows = []
+    for (const b of blocks) {
+      if (!b) throw error("One block in this range is unavailable. Try again.")
+      rows.push([(try blockLink(b.number)), cell((try date(b.timestamp))), cell(b.transactions.length.toLocaleString("en-US")),cell((try count(b.gasUsed)))])
+    }
+    return {...report("Recent blocks","Base mainnet · Safe blocks"),pages:navigation,permalink:href("",{before:top}),
+      sections:[{title:"Blocks", headers:["Block","Time (UTC)","Transactions","Gas used"],rows,empty:"No blocks in this range."}]}
+  }
+  const address = route.query as Address
+  const results = try Effect.all({
+    balance:getBalance(address,top), nonce:getTransactionCount(address,top),
+    blocks:Effect.forEach(heights, h => getBlockByNumber(h,true),{concurrency:2})
+  },{concurrency:2})
+  const rows = []
+  for (const b of results.blocks) {
+    if (!b) throw error("Part of the address history is unavailable. Try this range again.")
+    for (const tx of [...b.transactions].reverse()) {
+      if (tx.from.toLowerCase() === address || tx.to?.toLowerCase() === address) {
+        rows.push([(try blockLink(b.number)), ...(try transferRow(tx))])
+      }
+    }
+  }
+  const balance = try Unit.formatEther(results.balance)
+  return {...report("Address",address),fields:[
+    field("ETH balance", balance+" ETH"),field("Account nonce",String(results.nonce)),field("As of block",top.toLocaleString("en-US"),href(String(top)))
+  ],sections:[{title:"Transactions sent or received",headers:["Block","Transaction","From","To","Value"],rows,empty:"No matching transactions in this range."}],
+  pages:navigation, permalink:href(address,{before:top}), range:"Scanned blocks " + bottom.toLocaleString("en-US")+"–"+top.toLocaleString("en-US")+". Direct transactions only."}
+}
+
+effect function inclusion(blockNumber:string, hash:string) {
+  const [safe,canonical] = try Effect.all([getBlockByNumber("safe"),getBlockByNumber(try integer(blockNumber))],{concurrency:2})
+  if (!canonical || canonical.hash.toLowerCase() !== hash.toLowerCase()) return "Orphaned"
+  if (safe && (try integer(blockNumber)) <= (try integer(safe.number))) return "Safe"
+  return "Included · awaiting safe head"
+}
+
+effect function displayBlock(b:BlockObject<true>,route:ExplorerRoute) {
+  const query = b.hash
+  const page = route.page
+  const offset = (page-1)*ROWS
+  if (page > 1 && offset >= b.transactions.length) throw error("This block has no transactions on that page.")
+  const rows = try Effect.forEach(b.transactions.slice(offset,offset+ROWS), tx=>transferRow(tx))
+  return {...report("Block #"+(try count(b.number)),b.hash),fields:[
+    field("Inclusion",try inclusion(b.number,b.hash)),field("Timestamp",(try date(b.timestamp))), field("Transactions",String(b.transactions.length)),
+    field("Gas used",(try count(b.gasUsed))+" / "+(try count(b.gasLimit))),
+    ...(b.baseFeePerGas ? [field("Base fee per gas",(try Unit.formatGwei(try integer(b.baseFeePerGas)))+" gwei")] : []),field("Fee recipient",b.miner,href(b.miner)),
+    ...((try integer(b.number))>0n ? [field("Parent block",b.parentHash,href(b.parentHash))] : [])
+  ],sections:[{title:"Transactions",headers:["Transaction","From","To","Value"],rows,empty:"This block contains no transactions."}],permalink:href(query,{page}),pages:pagination(query,page,b.transactions.length)}
+}
+
+effect function displayTransaction(tx:TransactionObject,receipt:ReceiptObject|null,route:ExplorerRoute) {
+  const page = route.page
+  const logs = receipt?.logs ?? []
+  const offset = (page-1)*ROWS
+  if (page>1 && offset>=logs.length) throw error("This receipt has no logs on that page.")
+  const fields = [field("Status",receipt ? ((try integer(receipt.status))===1n ? "Succeeded" : "Reverted") : tx.blockNumber === null ? "Pending" : "Receipt unavailable"),
+    field("From",tx.from,href(tx.from)), field("To",tx.to ?? "Contract creation",tx.to ? href(tx.to) : ""),
+    field("Value",try wei(tx.value)),field("Nonce",(try count(tx.nonce))),field("Type",tx.type),field("Gas limit",try count(tx.gas))]
+  if (tx.blockNumber !== null && tx.blockHash) {
+    fields.push(field("Block","#"+(try count(tx.blockNumber)),href(tx.blockHash)),field("Inclusion",try inclusion(tx.blockNumber,tx.blockHash)))
+  }
+  if (receipt) {
+    fields.push(field("Gas used",(try count(receipt.gasUsed))),field("Execution gas fee",try wei(String((try integer(receipt.gasUsed))*(try integer(receipt.effectiveGasPrice))))))
+    if (receipt.contractAddress) fields.push(field("Created contract",receipt.contractAddress,href(receipt.contractAddress)))
+    fields.push(field("Receipt logs",String(logs.length)))
+  }
+  const items = []
+  for (const log of logs.slice(offset,offset+ROWS)) items.push({
+    position:"Log "+(try count(log.logIndex)),fields:[field("Contract",log.address,href(log.address)),
+      ...log.topics.map((topic,i)=>field("Topic "+i,topic)),field("Data",log.data)]
+  })
+  return {...report("Transaction",tx.hash),fields,input:tx.input,logs:items,permalink:href(tx.hash,{page}),pages:pagination(tx.hash,page,logs.length)}
+}
+
+export effect function readExplorer(input:string) {
+  const route = try Effect.try({try:()=>parseRoute(input),catch:()=>error("Invalid explorer link.")})
+  if (!route) throw error("Enter a block number, block hash, transaction hash, or address.")
+  const chain = try getChainId()
+  if (chain !== 8453n) throw error("Wrong network. The explorer requires Base mainnet (8453).")
+  if (!route.query || route.query.length === 42) return try loadRange(route)
+  if (/^\d+$/.test(route.query)) {
+    const block = try getBlockByNumber((try integer(route.query)),true)
+    if (!block) throw error("Block not found on Base.")
+    return try displayBlock(block,route)
+  }
+  const hash = route.query as Hex
+  const tx = try getTransactionByHash(hash)
+  if (tx) {
+    const receipt = try getTransactionReceipt(hash)
+    if (receipt && (receipt.transactionHash.toLowerCase() !== hash || tx.blockHash !== receipt.blockHash)) throw error("Base changed this transaction’s block. Refresh to read its current receipt.")
+    return try displayTransaction(tx,receipt,route)
+  }
+  const block = try getBlockByHash(hash,true)
+  if (!block) throw error("No Base transaction or block matches this hash.")
+  return try displayBlock(block,route)
+}

@@ -1,0 +1,58 @@
+import { UiSchema } from "@effect/ui"
+import { Html } from "@effect/ui/html"
+import { Cell, Report, report } from "./model.vibe"
+import { href } from "./model.vibe"
+
+export schema Screen { phase:"loading" | "error" | "ready"; message:string; data:Report; source:string; replay:"hidden" | "ready" | "running" | "done" | "failed"; replayResult:string }
+export const Msg = UiSchema.TaggedEnum({Changed:{screen:Screen}})
+export const waiting = (source:string):Screen => ({phase:"loading",message:"Reading Base…",source,replay:"hidden",replayResult:"",data:report("")})
+export const ExplorerView = Html.component({name:"BaseExplorer",model:Screen,message:Msg}).make({
+  init:() => waiting("Base JSON-RPC"),
+  update:{Changed:($,{screen})=>$.set(screen)},
+  view:(h,screen)=>{
+    const {data} = screen
+    const text = (c:typeof Cell.Type,compact=false) => {
+      const hash = /^0x[0-9a-f]{40,}$/i.test(c.value)
+      const label = compact && hash ? c.value.slice(0,8)+"…"+c.value.slice(-6) : c.value
+      return c.target ? h.a.attr("href",c.target).attr("title",c.value).attr("aria-label",c.value).class(hash?"be-code":"").children(label)
+        : h.span.class(hash?"be-code":"").children(c.value)
+    }
+    const fields = (items:typeof data.fields) => h.dl.class("be-fields").children(...items.map(item=>
+      h.div.children(h.dt.children(item.name),h.dd.children(text(item.cell)))))
+    const links = (items:typeof data.pages) => h.nav.class("be-pagination").attr("aria-label","Results pages").children(...items.map(c=>text(c)))
+    return h.section.class("be-explorer").attr("aria-label","Base block explorer").children(
+      h.header.class("be-title").children(h.h1.children("Block explorer"),h.a.attr("href",href()).children("Base mainnet")),
+      h.form.class("be-search").attr("role","search").children(
+        h.label.attr("for","be-query").children("Block, transaction, or address"),
+        h.div.children(h.input.attr("id","be-query").attr("name","query").attr("type","search").attr("autocomplete","off")
+          .attr("spellcheck","false").attr("placeholder","Block number, hash, or 0x address").attr("maxlength","110"),
+          h.button.attr("type","submit").children("Search"))
+      ),
+      ...(screen.phase === "ready" ? [
+        h.header.class("be-heading").children(h.h2.attr("aria-live","polite").children(data.title),h.p.class(data.subtitle.startsWith("0x")?"be-code":"be-meta").children(data.subtitle)),
+        ...(data.fields.length ? [fields(data.fields)] : []),
+        ...(screen.replay !== "hidden" ? [
+          h.div.class("be-replay").children(
+            ...(screen.replay === "ready" || screen.replay === "failed" ? [h.button.attr("type","button").attr("data-be-replay","").children("Replay locally")] : []),
+            ...(screen.replayResult ? [h.p.attr("role",screen.replay === "failed" ? "alert" : "status").children(screen.replayResult)] : []))
+        ] : []),
+        ...(data.range ? [h.p.class("be-range").children(data.range)] : []),
+        ...data.sections.map(section=>h.section.class("be-section").children(
+          h.h3.children(section.title),
+          ...(section.rows.length ? [h.div.class("be-scroll").attr("role","region").attr("aria-label",section.title).attr("tabindex","0").children(
+            h.table.children(
+              h.thead.children(h.tr.children(...section.headers.map(name=>h.th.attr("scope","col").children(name)))),
+              h.tbody.children(...section.rows.map(row=>h.tr.children(...row.map(c=>h.td.children(text(c,true)))))))
+          )] : [h.p.class("be-empty").children(section.empty)])
+        )),
+        ...(data.input ? [h.details.class("be-log").children(h.summary.children("Transaction input"),
+          h.p.class("be-code be-calldata").children(data.input))] : []),
+        ...(data.logs.length ? [h.section.class("be-section").children(h.h3.children("Receipt logs"),
+          ...data.logs.map(log=>h.details.class("be-log").children(h.summary.children(log.position),fields(log.fields))))] : []),
+        ...(data.pages.length ? [links(data.pages)] : []),
+        h.div.class("be-source").children(h.span.children(screen.source),h.a.attr("href",data.permalink).children("Permalink"))
+      ] : [h.div.class("be-status").attr("role",screen.phase === "error" ? "alert" : "status").children(
+        h.p.children(screen.message),...(screen.phase === "error" ? [h.button.attr("type","button").attr("data-be-retry","").children("Try again")] : []))])
+    )
+  }
+})

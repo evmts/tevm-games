@@ -31,7 +31,7 @@ export service GameRuntime {
 const METHODS: readonly GameMethod[] = ["initial", "step", "result"]
 const EMPTY = new Uint8Array(0)
 
-/** The interpreter from runtime/wasmi.wasm: a compiled module, its bytes, or a URL `fetch` can read. */
+/** The interpreter from runtime/wasmi.wasm: a compiled module, its bytes, or a URL with a SHA-384 integrity pin. */
 export function runtimeLayer(source: RuntimeSource): Layer.Layer<GameRuntime, RuntimeUnavailable> {
   return Layer.effect(
     GameRuntime,

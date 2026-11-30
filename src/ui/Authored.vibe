@@ -30,7 +30,7 @@ export const Authored = Html.component({ name: "AuthoredGame", model: Model, mes
     Refused: ($) => $.evolve({ error: "Move refused.", busy: false })
   },
   view: (h, m) => h.main.class("page narrow").children(
-    h.a.attr("href", "/").children("Explore games"), h.h1.children(m.game.name),
+    h.a.attr("href", "/#/games").children("Explore games"), h.h1.children(m.game.name),
     h.p.class("muted").children("Local practice · " + m.game.turns + " moves"),
     ...Board(h, { scene: m.game.scene, seat: -1, disabled: m.busy || m.game.result !== 0,
       onPick: pick => Msg.Pick({ seat: pick.seat, data: pick.data }) }),

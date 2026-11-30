@@ -1,3 +1,4 @@
+import { nativeReleaseResponse } from "./native-release.ts"
 import { DurableObject } from "cloudflare:workers"
 import { FetchHttpClient } from "effect/http"
 import { Effect, Layer } from "effect"
@@ -28,6 +29,8 @@ export class GameHub extends DurableObject<Environment> {
 export default {
   async fetch(request: Request, env: Environment) {
     const path = new URL(request.url).pathname
+    const release = nativeReleaseResponse(path,request.method)
+    if (release) return release
     if (path === "/api/network") return env.NETWORK ? new Response(env.NETWORK, {
       headers: { "content-type": "application/json", "cache-control": "no-store" }
     }) : new Response("Base lobbies are offline.", { status: 503 })

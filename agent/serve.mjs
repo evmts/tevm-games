@@ -1,3 +1,4 @@
+import { nativeReleaseResponse } from "../worker/native-release.ts"
 import { createServer } from "node:http"
 import { access, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -23,6 +24,8 @@ const server = createServer(async (req,res) => {
 
   try {
     const {pathname} = new URL(req.url, "http://" + authority)
+    const release = nativeReleaseResponse(pathname,req.method)
+    if (release) { res.writeHead(release.status,Object.fromEntries(release.headers)); res.end(await release.text()); return }
     if (/^\/api\/matches\/8453:0x[a-f0-9]{40}:[1-9][0-9]{0,17}(?:\/events)?$/.test(pathname)) {
       if (!host.network) return fail(503,"Base lobbies are offline.")
       let body = ""

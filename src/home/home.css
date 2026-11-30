@@ -1,0 +1,820 @@
+/*
+ * Wallet home. Colors, type, spacing and radii come from the tokens in
+ * `src/styles.css`. The block below adds what only this surface needs: one
+ * ember accent, a display size, a raised shadow and the palette of the
+ * isometric tile. Rules after it use tokens only.
+ */
+.hm {
+  --hm-ember: light-dark(#b4512c, #ef8f66);
+  --hm-display: clamp(2rem, 1.25rem + 3.2vw, 3.5rem);
+  --hm-figure: clamp(2.25rem, 1.5rem + 3.6vw, 3.75rem);
+  --hm-page: 68rem;
+  --hm-radius-lg: 1.25rem;
+  --hm-cta: 3.25rem;
+  --hm-raise: 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent),
+    0 18px 40px -28px color-mix(in srgb, var(--ink) 55%, transparent);
+
+  --hm-tile-top: light-dark(#fdfdfc, #3b3f3d);
+  --hm-tile-side: light-dark(#b4b8b5, #131514);
+  --hm-tile-edge: light-dark(#8c918e, #0b0c0c);
+  --hm-tile-cell: light-dark(#e6e8e6, #2b2e2d);
+  --hm-tile-mark: light-dark(#3a3f3e, #d5d8d4);
+  --hm-coin-top: light-dark(#2a2d2c, #ecedea);
+  --hm-coin-side: light-dark(#0e0f0f, #8b908d);
+  --hm-cast: light-dark(rgb(35 37 37 / 0.28), rgb(0 0 0 / 0.55));
+
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+
+.hm a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+.hm [data-heading]:focus {
+  outline: none;
+}
+
+/* Shell ------------------------------------------------------------------ */
+
+.hm-frame {
+  display: flex;
+  flex-direction: column;
+}
+
+.hm-skip {
+  position: absolute;
+  left: var(--space-3);
+  top: var(--space-2);
+  z-index: 3;
+  transform: translateY(-200%);
+}
+.hm-skip:focus-visible {
+  transform: none;
+}
+
+.hm-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  min-height: var(--bar);
+  padding: 0 max(var(--space-4), env(safe-area-inset-right)) 0 max(var(--space-4), env(safe-area-inset-left));
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: var(--border);
+}
+
+.hm-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--hit);
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.hm-wordmark-arcade {
+  margin-left: calc(var(--space-1) * -1);
+  font-weight: var(--weight-regular);
+  color: var(--muted);
+}
+/* The mark: the arcade tile seen from above, one lit cell. */
+.hm-glyph {
+  position: relative;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  transform: rotate(45deg) scale(0.86);
+}
+.hm-glyph::after {
+  content: "";
+  position: absolute;
+  inset: 34%;
+  border-radius: 1px;
+  background: var(--hm-ember);
+}
+
+.hm-tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin-right: auto;
+}
+.hm-tab {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  padding: 0 var(--space-3);
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  transition: color var(--ease), border-color var(--ease);
+}
+.hm .hm-tab {
+  color: var(--muted);
+}
+.hm .hm-tab:hover,
+.hm .hm-tab[aria-current="page"] {
+  color: var(--ink);
+}
+.hm-tab[aria-current="page"] {
+  font-weight: var(--weight-strong);
+  border-bottom-color: var(--hm-ember);
+}
+.hm-theme {
+  margin-left: auto;
+}
+
+.hm-offline {
+  padding: var(--space-2) var(--space-4);
+  background: var(--sunken);
+  border-bottom: var(--border);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.hm-page {
+  width: 100%;
+  max-width: var(--hm-page);
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4) var(--space-7);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+}
+
+.hm-eyebrow {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.hm-display {
+  font-size: var(--hm-display);
+  letter-spacing: -0.035em;
+  line-height: 1.04;
+  max-width: 14em;
+  text-wrap: balance;
+}
+.hm-title {
+  font-size: var(--text-xl);
+}
+.hm-lede {
+  max-width: var(--measure);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* First run -------------------------------------------------------------- */
+
+.hm-welcome {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-6);
+  padding-top: var(--space-5);
+}
+.hm-welcome-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+.hm-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.hm-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  background: var(--surface);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--hm-raise);
+}
+.hm-choice > .muted {
+  flex: 1;
+  font-size: var(--text-sm);
+}
+/* Both ways in get one control of the same size and weight. */
+.hm .hm-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: var(--hm-cta);
+  border-radius: var(--radius-md);
+  font-size: var(--text-md);
+  text-decoration: none;
+  text-align: center;
+}
+.hm .hm-cta.btn-primary {
+  color: var(--on-ink);
+}
+.hm-cta-web {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.hm-cta-web:hover {
+  background: var(--sunken);
+}
+.hm-cta.btn-primary:hover {
+  background: color-mix(in srgb, var(--ink) 88%, var(--bg));
+}
+.hm-cta-sub {
+  font-weight: var(--weight-regular);
+  opacity: 0.78;
+  white-space: pre;
+}
+.hm-cta[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.hm-note {
+  min-height: calc(var(--text-sm) * var(--leading) * 2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.hm .hm-inline {
+  min-height: 0;
+  margin-left: var(--space-1);
+  padding: 0;
+  border: 0;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.hm-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.hm-facts li {
+  display: flex;
+  gap: var(--space-3);
+  align-items: baseline;
+}
+.hm-facts li::before {
+  content: "";
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 2px;
+  background: var(--hm-ember);
+  transform: translateY(-1px) rotate(45deg);
+}
+
+/* Isometric arcade tile ---------------------------------------------------- */
+
+.hm-art {
+  --u: 1rem;
+  display: grid;
+  place-items: center;
+  width: calc(var(--u) * 20);
+  height: calc(var(--u) * 15);
+  flex: none;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--ink) 7%, transparent), transparent);
+}
+.hm-art-lg {
+  --u: clamp(0.8rem, 0.45rem + 1.3vw, 1.3rem);
+  justify-self: center;
+}
+.hm-art-sm {
+  --u: 0.55rem;
+}
+/* Everything inside lies in one tilted plane. Moving up-left in the plane reads as height. */
+.hm-iso {
+  position: relative;
+  width: calc(var(--u) * 11);
+  height: calc(var(--u) * 11);
+  transform: translateY(calc(var(--u) * -0.4)) rotateX(55deg) rotateZ(45deg);
+}
+.hm-iso::after {
+  content: "";
+  position: absolute;
+  left: 33%;
+  top: 33%;
+  width: 34%;
+  height: 34%;
+  border-radius: var(--radius-pill);
+  background: var(--hm-cast);
+  filter: blur(calc(var(--u) * 0.45));
+  animation: hm-cast 5s ease-in-out infinite alternate;
+}
+.hm-slab {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: calc(var(--u) * 0.5);
+  padding: calc(var(--u) * 0.8);
+  border-radius: calc(var(--u) * 1.5);
+  background: var(--hm-tile-top);
+  box-shadow:
+    calc(var(--u) * 0.15) calc(var(--u) * 0.15) 0 var(--hm-tile-side),
+    calc(var(--u) * 0.3) calc(var(--u) * 0.3) 0 var(--hm-tile-side),
+    calc(var(--u) * 0.45) calc(var(--u) * 0.45) 0 var(--hm-tile-side),
+    calc(var(--u) * 0.6) calc(var(--u) * 0.6) 0 var(--hm-tile-side),
+    calc(var(--u) * 0.75) calc(var(--u) * 0.75) 0 var(--hm-tile-side),
+    calc(var(--u) * 0.9) calc(var(--u) * 0.9) 0 var(--hm-tile-side),
+    calc(var(--u) * 1.05) calc(var(--u) * 1.05) 0 var(--hm-tile-side),
+    calc(var(--u) * 1.2) calc(var(--u) * 1.2) 0 var(--hm-tile-edge),
+    calc(var(--u) * 3.4) calc(var(--u) * 3.4) calc(var(--u) * 2.4) var(--hm-cast);
+}
+.hm-cell {
+  position: relative;
+  border-radius: calc(var(--u) * 0.6);
+  background: var(--hm-tile-cell);
+}
+.hm-cell-1::before {
+  content: "";
+  position: absolute;
+  inset: 22%;
+  border: calc(var(--u) * 0.28) solid var(--hm-tile-mark);
+  border-radius: var(--radius-pill);
+}
+.hm-cell-2::before,
+.hm-cell-2::after {
+  content: "";
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  top: calc(50% - var(--u) * 0.14);
+  height: calc(var(--u) * 0.28);
+  border-radius: var(--radius-pill);
+  background: var(--hm-tile-mark);
+  transform: rotate(45deg);
+}
+.hm-cell-2::after {
+  transform: rotate(-45deg);
+}
+.hm-cell-3 {
+  background: var(--hm-ember);
+}
+.hm-coin {
+  position: absolute;
+  z-index: 1;
+  left: 31%;
+  top: 31%;
+  width: 38%;
+  height: 38%;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--hm-coin-top);
+  box-shadow:
+    calc(var(--u) * 0.12) calc(var(--u) * 0.12) 0 var(--hm-coin-side),
+    calc(var(--u) * 0.24) calc(var(--u) * 0.24) 0 var(--hm-coin-side),
+    calc(var(--u) * 0.36) calc(var(--u) * 0.36) 0 var(--hm-coin-side),
+    calc(var(--u) * 0.48) calc(var(--u) * 0.48) 0 var(--hm-coin-side);
+  transform: translate(calc(var(--u) * -2.4), calc(var(--u) * -2.4));
+  animation: hm-float 5s ease-in-out infinite alternate;
+}
+.hm-coin-face {
+  width: 56%;
+  height: 56%;
+  border: calc(var(--u) * 0.22) solid var(--hm-ember);
+  border-radius: var(--radius-pill);
+}
+@keyframes hm-float {
+  to {
+    transform: translate(calc(var(--u) * -3.1), calc(var(--u) * -3.1));
+  }
+}
+@keyframes hm-cast {
+  to {
+    transform: scale(0.82);
+    opacity: 0.7;
+  }
+}
+
+/* Wallet ------------------------------------------------------------------- */
+
+.hm-hero {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-6);
+  background: var(--surface);
+  border: var(--border);
+  border-radius: var(--hm-radius-lg);
+  box-shadow: var(--hm-raise);
+}
+.hm-hero-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.hm-hero-main > .muted,
+.hm-hero-main > p:not([class]) {
+  max-width: var(--measure);
+}
+.hm-hero .row {
+  margin-top: var(--space-2);
+}
+.hm-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.hm-figure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.hm-figure-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.hm-balance {
+  font-size: var(--hm-figure);
+  font-weight: var(--weight-strong);
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.hm-balance-unit {
+  font-size: 0.42em;
+  font-weight: var(--weight-regular);
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.hm-balance-empty {
+  font-size: var(--text-xl);
+  letter-spacing: -0.02em;
+  color: var(--muted);
+}
+.hm-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.hm-address-label {
+  color: var(--muted);
+}
+.hm-address-value {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.hm-warn {
+  padding: var(--space-2) var(--space-3);
+  border-left: var(--mark) solid var(--pending);
+  background: var(--sunken);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-size: var(--text-sm);
+  max-width: var(--measure);
+}
+
+/* Quick actions and library -------------------------------------------------- */
+
+.hm-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.hm-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.hm-count {
+  font-size: var(--text-sm);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: var(--space-3);
+}
+.hm-action,
+.hm-app {
+  height: 100%;
+  background: var(--surface);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  transition: border-color var(--ease), transform var(--ease), box-shadow var(--ease);
+}
+.hm-action:hover,
+.hm-app:hover {
+  border-color: var(--ink);
+  box-shadow: var(--hm-raise);
+  transform: translateY(-1px);
+}
+.hm-action {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+}
+.hm-action-title {
+  display: flex;
+  justify-content: space-between;
+  font-weight: var(--weight-strong);
+}
+.hm-action-title::after {
+  content: "→" / "";
+  color: var(--muted);
+  transition: transform var(--ease), color var(--ease);
+}
+.hm-action:hover .hm-action-title::after {
+  color: var(--hm-ember);
+  transform: translateX(2px);
+}
+.hm-action-detail,
+.hm-app-detail {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.hm-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.hm-search input {
+  width: 100%;
+  min-height: var(--hit);
+  padding: 0 var(--space-7) 0 var(--space-4);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.hm-search input::placeholder {
+  color: var(--muted);
+}
+.hm-key {
+  position: absolute;
+  right: var(--space-3);
+  min-width: var(--space-5);
+  padding: 0 var(--space-2);
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  text-align: center;
+  color: var(--muted);
+  pointer-events: none;
+}
+.hm-search input:focus ~ .hm-key {
+  visibility: hidden;
+}
+
+.hm-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.hm-filter {
+  min-height: var(--hit);
+  padding: 0 var(--space-4);
+  border: var(--border);
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: color var(--ease), border-color var(--ease), background var(--ease);
+}
+.hm-filter:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.hm-filter[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+  font-weight: var(--weight-strong);
+}
+
+.hm-apps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: var(--space-3);
+}
+.hm-app {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.hm-app-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-weight: var(--weight-strong);
+  transition: background var(--ease), color var(--ease);
+}
+.hm-app:hover .hm-app-mark {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.hm-app-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.hm-app-name {
+  font-weight: var(--weight-strong);
+}
+.hm-app-category {
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.hm-app-detail {
+  margin-top: var(--space-1);
+}
+.hm-empty,
+.hm-fault {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-md);
+}
+
+.hm-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  padding-top: var(--space-5);
+  border-top: var(--border);
+  font-size: var(--text-sm);
+}
+.hm .hm-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  color: var(--muted);
+}
+.hm .hm-footer a:hover {
+  color: var(--ink);
+}
+
+/* A utility or the explorer ---------------------------------------------------- */
+
+.hm-apphead,
+.hm-outlet {
+  width: 100%;
+  max-width: var(--hm-page);
+  margin: 0 auto;
+  padding: 0 var(--space-4);
+}
+.hm-apphead {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding-top: var(--space-5);
+  padding-bottom: var(--space-5);
+}
+.hm-apphead-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.hm .hm-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--hit);
+  font-size: var(--text-sm);
+  color: var(--muted);
+  text-decoration: none;
+}
+.hm .hm-back:hover {
+  color: var(--ink);
+}
+.hm-back::before {
+  content: "←" / "";
+}
+.hm-linkbtn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.hm-outlet {
+  flex: 1;
+  padding-bottom: var(--space-7);
+}
+.hm-outlet[hidden] {
+  display: none;
+}
+
+/* Responsive ------------------------------------------------------------------ */
+
+@media (min-width: 36rem) {
+  .hm-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 60rem) {
+  .hm-welcome {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+    min-height: calc(100svh - var(--bar));
+    padding-top: var(--space-6);
+  }
+}
+@media (max-width: 59.99rem) {
+  .hm-welcome .hm-art {
+    order: -1;
+    --u: 0.62rem;
+    justify-self: start;
+    margin-bottom: calc(var(--space-4) * -1);
+  }
+}
+@media (max-width: 44rem) {
+  .hm-hero .hm-art {
+    display: none;
+  }
+}
+@media (max-width: 36rem) {
+  .hm-bar {
+    gap: var(--space-3);
+  }
+  .hm-tabs {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    margin: 0;
+    padding: 0 var(--space-2) env(safe-area-inset-bottom);
+    justify-content: space-around;
+    background: var(--bg);
+    border-top: var(--border);
+  }
+  .hm-tab {
+    flex: 1;
+    justify-content: center;
+    border-bottom: 0;
+    border-top: 2px solid transparent;
+  }
+  .hm-tab[aria-current="page"] {
+    border-top-color: var(--hm-ember);
+  }
+  .hm-page {
+    gap: var(--space-6);
+    padding-top: var(--space-5);
+  }
+  .hm-frame:not([data-route="welcome"]) .hm-page,
+  .hm-outlet {
+    padding-bottom: calc(var(--hit) + var(--space-7));
+  }
+  .hm-hero {
+    padding: var(--space-5);
+  }
+  .hm-hero .row .btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hm-coin,
+  .hm-iso::after {
+    animation: none;
+  }
+  .hm-action:hover,
+  .hm-app:hover {
+    transform: none;
+  }
+}

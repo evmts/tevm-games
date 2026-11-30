@@ -1,0 +1,50 @@
+import { Unit } from "voltaire-effect/primitives"
+import { request as rpc } from "voltaire-effect/transport"
+
+export const BASE_CHAIN = "0x2105"
+export error WalletIssue { message: string }
+
+export effect function walletIdentity(interactive: boolean) {
+  const accounts = try rpc<unknown>(interactive ? "eth_requestAccounts" : "eth_accounts")
+  const first = Array.isArray(accounts) ? accounts[0] : null
+  const address = typeof first === "string" && /^0x[0-9a-f]{40}$/i.test(first) ? first.toLowerCase() : null
+  const chainId = try rpc<string>("eth_chainId")
+  return { address, chainId }
+}
+
+export effect function switchToBase() {
+  rpc("wallet_switchEthereumChain", [{chainId: BASE_CHAIN}]) catch effect (e) => {
+    if (!("code" in e) || e.code !== 4902) throw e
+    try rpc("wallet_addEthereumChain", [{chainId: BASE_CHAIN, chainName:"Base",
+      nativeCurrency:{name:"Ether",symbol:"ETH",decimals:18},
+      rpcUrls:["https://mainnet.base.org"],blockExplorerUrls:["https://basescan.org"]}])
+    try rpc("wallet_switchEthereumChain", [{chainId: BASE_CHAIN}])
+  }
+}
+export effect function readBalance(address: string) {
+  const hex = try rpc<string>("eth_getBalance", [address, "latest"])
+  if (!/^0x[0-9a-f]{1,64}$/i.test(hex)) throw new WalletIssue({message:"The wallet returned an invalid balance."})
+  const wei = try Effect.try(() => BigInt(hex))
+  return try Unit.formatEther(wei)
+}
+export interface WalletTransaction { readonly to:string; readonly value?:string; readonly data?:string }
+export effect function submitReviewed(tx:WalletTransaction, account:string, stillSelected:()=>boolean) {
+  if (!/^0x[0-9a-f]{40}$/i.test(tx.to) || /^0x0{40}$/i.test(tx.to) ||
+      (tx.data !== undefined && !/^0x(?:[0-9a-f]{2})*$/i.test(tx.data)) ||
+      (tx.value !== undefined && !/^0x(?:0|[1-9a-f][0-9a-f]{0,63})$/i.test(tx.value)))
+    throw new WalletIssue({message:"Review the destination and amount again."})
+  const identity = try walletIdentity(false)
+  if (!stillSelected() || identity.address !== account.toLowerCase() || identity.chainId !== BASE_CHAIN)
+    throw new WalletIssue({message:"The wallet or network changed. Review this payment again."})
+  const call = {from:identity.address,to:tx.to,value:tx.value ?? "0x0",data:tx.data ?? "0x"}
+  const result = try rpc<string>("eth_call", [call, "latest"])
+  if (call.data.slice(0,10).toLowerCase() === "0xa9059cbb" && /^0x0{64}$/i.test(result))
+    throw new WalletIssue({message:"The token refused this transfer."})
+  try rpc("eth_estimateGas", [call])
+  const finalIdentity = try walletIdentity(false)
+  if (!stillSelected() || finalIdentity.address !== identity.address || finalIdentity.chainId !== BASE_CHAIN)
+    throw new WalletIssue({message:"The wallet changed during simulation. Review this payment again."})
+  const hash = try rpc<string>("eth_sendTransaction", [{from:identity.address,to:tx.to,value:tx.value ?? "0x0",data:tx.data ?? "0x",chainId:BASE_CHAIN}])
+  if (!/^0x[0-9a-f]{64}$/i.test(hash)) throw new WalletIssue({message:"Check wallet activity before retrying. The wallet returned no transaction hash."})
+  return hash
+}

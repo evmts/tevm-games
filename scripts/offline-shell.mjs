@@ -1,32 +1,25 @@
 import { createHash } from "node:crypto"
-import { readdir, readFile, writeFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 
-const root = new URL("../dist/", import.meta.url)
-const files = (await readdir(root, { recursive: true, withFileTypes: true }))
-  .filter(file => file.isFile() && file.name !== "sw.js")
-  .map(file => (file.parentPath + "/" + file.name).slice(root.pathname.length - 1))
-  .map(path => "/" + path.replace(/^\/+/, "")).sort()
-const digest = createHash("sha256")
-for (const path of files) digest.update(path).update(await readFile(new URL("." + path, root)))
-const navigationAssets = files.map(path => path === "/index.html" ? "/" : path)
-const cacheName = "tevm-arcade-v2-" + digest.digest("hex").slice(0, 16)
-await writeFile(new URL("sw.js", root), `
-const cacheName = ${JSON.stringify(cacheName)};
-const assets = ${JSON.stringify(navigationAssets)};
-self.addEventListener("install", event => event.waitUntil(
-  caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting())
-));
-self.addEventListener("activate", event => event.waitUntil((async () => {
-  for (const key of await caches.keys()) {
-    if (key.startsWith("tevm-arcade-") && key !== cacheName) await caches.delete(key);
+/**
+ * Writes `dist/sw.js`, the service worker of the offline shell.
+ *
+ * `pins` is `{ "/path": "sha384-…" }` of every emitted file except the worker itself, from
+ * `pinsOf` in scripts/integrity.mjs. The worker carries the pins in its own source and checks
+ * every byte it caches or serves against them (scripts/offline-worker.js).
+ */
+export async function writeOfflineShell(dist, pins) {
+  const shell = {}
+  for (const path of Object.keys(pins).sort()) {
+    if (path !== "/sw.js") shell[path === "/index.html" ? "/" : path] = pins[path]
   }
-  await self.clients.claim();
-})()));
-self.addEventListener("fetch", event => {
-  const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
-  const key = url.pathname === "/index.html" ? "/" : url.pathname;
-  if (!assets.includes(key) || (url.search && key !== "/")) return;
-  event.respondWith(caches.open(cacheName).then(async cache => await cache.match(key) || fetch(event.request)));
-});
-`)
+  if (!shell["/"]) throw new Error("The offline shell needs index.html.")
+  const digest = createHash("sha256")
+  for (const [path, pin] of Object.entries(shell)) digest.update(path).update(pin)
+  const cacheName = "tevm-arcade-v3-" + digest.digest("hex").slice(0, 16)
+  const body = await readFile(new URL("offline-worker.js", import.meta.url), "utf8")
+  await writeFile(join(dist, "sw.js"),
+    "const cacheName = " + JSON.stringify(cacheName) + ";\nconst pins = " + JSON.stringify(shell) + ";\n" + body)
+  return cacheName
+}

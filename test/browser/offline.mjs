@@ -86,7 +86,7 @@ try {
     await page.waitForFunction(count=>window.__frames > count,before)
     await page.evaluate(()=>window.__nextFrames(2))
   }
-  await page.goto(url)
+  await page.goto(new URL("/#/games",url).href)
   await page.getByRole("heading",{name:"Explore games"}).waitFor()
   await page.getByRole("button",{name:/Theme: system/}).click()
   await page.getByRole("button",{name:/Theme: light/}).click()

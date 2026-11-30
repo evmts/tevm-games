@@ -1,5 +1,12 @@
-/** A compiled runtime module, the bytes of runtime/wasmi.wasm, or a URL that `fetch` can read. */
-export type RuntimeSource = WebAssembly.Module | Uint8Array | ArrayBuffer | URL | string
+/** A URL of runtime/wasmi.wasm and the pin its bytes must match before they are compiled. */
+export interface PinnedRuntime {
+  readonly url: string | URL
+  /** "sha384-" followed by the base64 SHA-384 of the built file. */
+  readonly integrity: string
+}
+
+/** A compiled runtime module, the bytes of runtime/wasmi.wasm, or a pinned URL. */
+export type RuntimeSource = WebAssembly.Module | Uint8Array | ArrayBuffer | PinnedRuntime
 
 /**
  * - `module`: over 64KiB, malformed, uses a forbidden feature, or breaks the game ABI.

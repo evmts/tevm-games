@@ -66,7 +66,7 @@ export async function verifyPaidSeats({config,call,account}) {
       if (await error.count()) throw new Error((await error.innerText())+" "+JSON.stringify(failures))
       await payment.click()
     }
-    await page.goto(url)
+    await page.goto(new URL("/#/games",url).href)
     await create("Lines")
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("arcade.pending-charges.v1") || "[]").length === 1)
     const prompts = requests.filter(m=>m==="eth_requestAccounts").length
@@ -142,7 +142,7 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
     const players = await Promise.all(accounts.map(account=>walletPage(browser,account,call)))
     const [author,peer] = players
     const openGame = async (wallet,host) => {
-      await wallet.page.goto(host.url)
+      await wallet.page.goto(new URL("/#/games",host.url).href)
       await wallet.page.locator('a[href="/?game='+game+'"]').click()
       await wallet.page.getByText("0x0d00",{exact:true}).waitFor()
     }
@@ -221,7 +221,7 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
     }
     assert.equal(author.requests.filter(method=>method==="eth_signTypedData_v4").length,3)
     assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,2)
-    await peer.page.goto(peerHost.url)
+    await peer.page.goto(new URL("/#/games",peerHost.url).href)
     await peer.button("Play").click()
     await peer.button("Find my tables").click()
     await peer.page.getByRole("link",{name:"Resume",exact:true}).click()

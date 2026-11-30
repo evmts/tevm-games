@@ -1,5 +1,5 @@
 import { Effect, ManagedRuntime } from "effect"
-import type { Eip1193Provider } from "voltaire-effect/transport"
+import { gameWallet } from "./wallet/browser.ts"
 import { connectNetwork, makeClient, type NetworkClient } from "../network/client.vibe"
 import { parseConfig, type NetworkConfig } from "../network/config.vibe"
 import { chainLayer, ZERO_ADDRESS } from "../network/lobby.vibe"
@@ -31,9 +31,9 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
   let connected: Promise<NetworkClient> | undefined
   async function connectPlayer(interactive: boolean) {
     const cfg = await config()
-    const wallet = (window as Window & { ethereum?: Eip1193Provider }).ethereum
+    const wallet = await gameWallet(interactive)
     if (!wallet) throw new Error("Connect a Base wallet to play.")
-    return connectNetwork({ config: cfg, wallet, platform, relay, interactive })
+    return connectNetwork({ config: cfg, wallet, platform, relay, interactive: false })
   }
   function player(interactive = true) {
     if (connected) return connected

@@ -1,3 +1,4 @@
+import { gameWallet } from "./wallet/browser.ts"
 // The browser side of live tables for an authored game: fetch, storage, the EIP-1193 wallet
 // and the Effect runtimes. Every rule lives in authoredNetwork.vibe and network/agent.vibe.
 import { Effect, Layer, ManagedRuntime } from "effect"
@@ -92,13 +93,13 @@ function liveBridgeFor(game: string) {
 
   async function connect(interactive: boolean) {
     const { config } = await service()
-    const wallet = (window as Window & { ethereum?: Eip1193Provider }).ethereum
+    const wallet = await gameWallet(interactive)
     if (!wallet) {
       if (interactive) throw new Error("No Base wallet was found in this browser.")
       return
     }
     const runtime = signerRuntime(config, wallet)
-    const account = await guard(runtime.runPromise(walletAccount(interactive))).catch(async cause => {
+    const account = await guard(runtime.runPromise(walletAccount(false))).catch(async cause => {
       await runtime.dispose()
       throw cause
     })

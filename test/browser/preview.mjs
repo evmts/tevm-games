@@ -6,7 +6,7 @@ const browser = await chromium.launch({headless:true})
 try {
   const context = await browser.newContext({colorScheme:"light", reducedMotion:"reduce"})
   const page = await context.newPage()
-  await page.goto(url.href)
+  await page.goto(new URL("/#/games",url).href)
   await page.getByRole("heading", {name:"Explore games"}).waitFor()
   const network = await context.request.get(new URL("api/network",url).href)
   assert.equal(network.status(),503,"the free preview must keep paid lobbies offline")

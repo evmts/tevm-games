@@ -1,6 +1,8 @@
 // JavaScript side of the outer ABI of runtime/wasmi.wasm (see runtime/src/lib.rs).
 // The browser, the Node agent and the Worker all load the same file through this module.
 
+import { fetchPinned, IntegrityError } from "./pinned.mjs"
+
 export const limits = Object.freeze({ module: 65536, state: 4096, move: 1024 })
 
 /** `op` values of `run`. */
@@ -10,13 +12,20 @@ export const ops = Object.freeze({ initial: 0, step: 1, result: 2 })
 const reasons = ["module", "input", "rejected", "trap", "output"]
 const functions = ["runtime_abi", "runtime_module", "runtime_state", "runtime_data", "runtime_output", "runtime_run"]
 
-/** Compiles the runtime from a compiled module, its bytes, or a URL that `fetch` can read. */
+/**
+ * Compiles the runtime from a compiled module, its bytes, or a pinned URL.
+ *
+ * A host that fetches the interpreter passes `{ url, integrity }`. The bytes are compiled only
+ * when they match the pin, so a changed interpreter never runs a game. There is no unpinned
+ * URL form.
+ */
 export async function compileRuntime(source) {
   if (source instanceof WebAssembly.Module) return source
   if (source instanceof Uint8Array || source instanceof ArrayBuffer) return WebAssembly.compile(source)
-  const response = await fetch(source)
-  if (!response.ok) throw new Error("The game runtime is unavailable: HTTP " + response.status + ".")
-  return WebAssembly.compile(await response.arrayBuffer())
+  if (source === null || typeof source !== "object" || !("url" in source)) {
+    throw new IntegrityError("the game runtime", "a fetched runtime needs { url, integrity }")
+  }
+  return WebAssembly.compile(await fetchPinned(source.url, source.integrity))
 }
 
 function open(module) {

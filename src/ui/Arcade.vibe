@@ -70,7 +70,7 @@ export const ArcadeNoDeps = Html.component({
         .children(label)
 
     const bar = h.header.class("bar").children(
-      h.p.class("wordmark").children("Arcade"),
+      h.a.class("wordmark").attr("href", "#/").attr("aria-label", "Back to Base Arcade").children("Base Arcade"),
       h.nav.class("tabs").attr("aria-label", "Sections").children(
         tab("explore", "Explore"),
         tab("create", "Create"),
