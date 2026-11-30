@@ -1,0 +1,76 @@
+import { AbiCodec, getBlockByNumber, getChainId, readContract, type Abi, type Address, type Hex } from "@tevm/effect"
+import { Hex as HexBytes } from "voltaire-effect/primitives"
+import { namehash } from "voltaire-effect/provider"
+import { NetworkError } from "./config.vibe"
+
+// ENS official Ethereum mainnet deployments. All reads use one safe block.
+const v2Registry: Address = "0xf60aba43e1f7f3dab1186ff03b561401c9df85e2"
+const registrar: Address = "0xd6d8369e55c94ae8afa714e6cf7ab5be54d5cc81"
+const usdc: Address = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+const universalResolver: Address = "0xeeeeeeee14d718c2b47d9923deab1335e144eeee"
+const zero = "0x0000000000000000000000000000000000000000"
+const errorOf = (message: string) => new NetworkError({code:"ens-payout", message})
+
+function method(name: string, inputs: ReadonlyArray<string>, outputs: ReadonlyArray<string>): Abi {
+  return [{type:"function", name, stateMutability:"view", inputs:inputs.map(type => ({type})), outputs:outputs.map(type => ({type}))}] as Abi
+}
+const statusOf = method("getStatus", ["uint256"], ["uint8"])
+const expiresV2 = method("findExpiry", ["string"], ["uint64"])
+const tokenV2 = method("findTokenId", ["string"], ["uint256"])
+const ownerOf = method("ownerOf", ["uint256"], ["address"])
+const addr = method("addr", ["bytes32","uint256"], ["bytes"])
+const resolve = method("resolve", ["bytes","bytes"], ["bytes","address"])
+
+/** Resolve this app's designated payout on Ethereum, using the current ENSv2 registration and universal resolver. */
+export effect function readTreasury() {
+  if ((try getChainId()) !== 1n) throw errorOf("Check ENS on Ethereum mainnet.")
+  const block = try getBlockByNumber("safe")
+  if (!block?.number) throw errorOf("Ethereum has no safe block.")
+  const at = block.number
+  const codec = try AbiCodec
+  const node = try namehash("tevm.eth")
+  function query<T>(address: Address, abi: Abi, functionName: string, args: readonly unknown[]) {
+    return readContract<T>({address, abi, functionName, args, blockTag:at})
+  }
+  const expires = try query<bigint>(v2Registry, expiresV2, "findExpiry", ["tevm"])
+  const currentTime = try HexBytes.toBigInt(block.timestamp)
+  const summary = {name:"tevm.eth", ethereumBlock:Number(try HexBytes.toBigInt(at)), expires:Number(expires)}
+  if (expires <= currentTime) return {...summary, owner:null, recipient:null}
+  const token = try query<bigint>(v2Registry, tokenV2, "findTokenId", ["tevm"])
+  const status = try query<bigint>(v2Registry, statusOf, "getStatus", [token])
+  // An unmigrated or reserved label requires an ownership check through its own registry.
+  if (Number(status) !== 2) return {...summary, owner:null, recipient:null}
+  const owner = try query<Address>(v2Registry, ownerOf, "ownerOf", [token])
+  const call = try codec.encodeFunctionData(addr, "addr", [node, 2147492101n])
+  // DNS wire form of tevm.eth. The universal resolver handles resolver selection.
+  const response = try query<readonly [Hex,Address]>(universalResolver, resolve, "resolve", ["0x047465766d0365746800",call])
+  const resolved = try codec.decodeFunctionResult(addr,"addr",response[0])
+  const recipient = typeof resolved === "string" && /^0x[0-9a-f]{40}$/i.test(resolved) && resolved.toLowerCase() !== zero ? resolved.toLowerCase() as Address : null
+  return {...summary, owner:owner.toLowerCase() as Address, recipient}
+}
+
+/** A DNS label or stale ETH record alone does not identify the company wallet on Base. */
+export effect function verifiedTreasury(expectedOwner: Address, expectedRecipient: Address) {
+  const treasury = try readTreasury()
+  if (!treasury.owner || treasury.owner !== expectedOwner.toLowerCase()) throw errorOf("Confirm company ownership of the active tevm.eth registration.")
+  if (!treasury.recipient || treasury.recipient !== expectedRecipient.toLowerCase()) throw errorOf("Confirm the Base payment address for tevm.eth.")
+  return treasury.recipient
+}
+
+/** Read the current one-year quote without constructing a registration transaction. */
+export effect function registrationQuote() {
+  const identity = try readTreasury()
+  const at = identity.ethereumBlock
+  function query<T>(address: Address, name: string, inputs: string[], outputs: string[], args: unknown[] = []) {
+    return readContract<T>({address, abi:method(name,inputs,outputs),functionName:name,args,blockTag:at})
+  }
+  const registry = try query<Address>(registrar,"ETH_REGISTRY",[],["address"])
+  if (registry.toLowerCase() !== v2Registry) throw errorOf("The ENS registrar does not point to the expected registry.")
+  const available = try query<boolean>(registrar,"isAvailable",["string"],["bool"],["tevm"])
+  const quote = try query<readonly [bigint,bigint]>(registrar,"getRegisterPrice",["string","uint64","address"],["uint256","uint256"],["tevm",31536000n,usdc])
+  const grace = try query<bigint>(registrar,"GRACE_PERIOD",[],["uint64"])
+  const oracle = try query<Address>(registrar,"rentPriceOracle",[],["address"])
+  const period = try query<bigint>(oracle,"PREMIUM_PERIOD",[],["uint64"])
+  return {...identity, available, currency:"USDC", decimals:6, annualRentUnits:String(quote[0]), premiumUnits:String(quote[1]),
+    premiumEnds:identity.expires > 0 ? identity.expires + Number(grace) + Number(period) : null}
+}

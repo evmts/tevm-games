@@ -12,6 +12,7 @@
     "test": "node --import=vibelang/register --test test/*.test.mjs runtime/test.mjs prover/test/*.mjs",
     "test:proof": "node --import=vibelang/register test/proof/verify.mjs",
     "test:contracts": "forge test --root contracts",
+    "deploy:base": "node --import=vibelang/register scripts/deploy-base.mjs",
     "deploy": "bun run build && alchemy deploy",
     "start": "node --import=vibelang/register agent/serve.mjs",
     "mcp": "node --import=vibelang/register agent/mcp.mjs",

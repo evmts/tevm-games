@@ -6,6 +6,7 @@ import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
 import type { HttpClient } from "effect/http"
 import { Eip712Live } from "voltaire-effect/crypto"
 import { Hex as HexBytes } from "voltaire-effect/primitives"
+import adapterAbi from "../generated/sp1-adapter.json" with {type:"json"}
 import type { GameRuntime } from "../channel/Rules.vibe"
 import games from "../generated/games.json" with { type: "json" }
 import { GAME_FIELDS, LOBBY_ABI, MAX_WASM_BYTES, OPENING_ABI, OPENING_TYPE, WASM_GAME_ABI } from "./abi.ts"
@@ -67,6 +68,13 @@ export effect function readAddress(config: NetworkConfig, name: "hub" | "zkVerif
 
 export effect function readCredit(config: NetworkConfig, account: Address, block: BlockSelector) {
   return try uintField({ credit: try read(config, "credits", [account], block) }, "credit")
+}
+
+/** An SP1 gateway can freeze its route while the lobby is serving games. */
+export effect function zkAvailable(config: NetworkConfig) {
+  const verifier = try readAddress(config,"zkVerifier")
+  if (verifier === ZERO_ADDRESS) return false
+  return (try readContract({address:verifier,abi:adapterAbi,functionName:"configured",args:[]})) === true
 }
 
 /** The immutable per-seat fee of a proof mode, read from `GameLobby.quote`. */

@@ -37,7 +37,7 @@ const fieldOf = (record, name) => Array.isArray(record) ? record[GAME.indexOf(na
 // A custom section changes a module's bytes, and so its identity, without changing its behaviour.
 const variant = (runtime, tag) => runtime + "000201" + tag
 
-test("two wallets open and finish a paid match on a published WASM game, replay its stream and pay the hub", {timeout: 120000}, async t => {
+test("two wallets open and finish a paid match on a published WASM game, replay its stream and pay the service recipient", {timeout: 120000}, async t => {
   const probe = createServer().listen(0, "127.0.0.1")
   await once(probe, "listening")
   const port = probe.address().port
@@ -76,9 +76,9 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   const encode = (name,args) => chain.runPromise(AbiCodec.use(codec=>codec.encodeFunctionData(abi,name,args)))
   const lobbyRead = (address,functionName,args=[]) => chain.runPromise(readContract({address,abi,functionName,args}))
   const published = (address,functionName) => chain.runPromise(readContract({address,abi:wasmGameAbi,functionName,args:[]}))
-  const hub = accounts[2]
-  const lobbyCode = await chain.runPromise(AbiCodec.use(codec=>codec.encodeDeployData(abi,deployment.GameLobby,[[hub,zero,5n,10n,3600n,3600n]])))
-  const deploy = async data => (await send({from:hub,data})).contractAddress
+  const hub = accounts[2], payout = accounts[4], deployer = accounts[5]
+  const lobbyCode = await chain.runPromise(AbiCodec.use(codec=>codec.encodeDeployData(abi,deployment.GameLobby,[[hub,payout,zero,5n,10n,3600n,3600n]])))
+  const deploy = async data => (await send({from:deployer,data})).contractAddress
   // Publish a module exactly as an author would: the module bytes and the hash of the state
   // its own game_initial() writes, in one immutable WasmGame.
   const publish = async runtime => {
@@ -216,14 +216,17 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   assert.equal(await refused({from:accounts[0],to:config.lobby,data}),true)
   assert.equal(await refused({from:accounts[3],to:config.lobby,data}),true)
   assert.equal(BigInt(fieldOf(await lobbyRead(config.lobby,"getGame",[lobbyGame]),"status")),2n)
-  assert.equal(await lobbyRead(config.lobby,"credits",[hub]),0n)
+  assert.equal(await lobbyRead(config.lobby,"credits",[payout]),0n)
 
   await send({from:hub,to:config.lobby,data})
   assert.equal(BigInt(fieldOf(await lobbyRead(config.lobby,"getGame",[lobbyGame]),"status")),3n)
   assert.equal(await refused({from:hub,to:config.lobby,data}),true)
-  const credit = await lobbyRead(config.lobby,"credits",[hub])
+  const credit = await lobbyRead(config.lobby,"credits",[payout])
   assert.equal(credit,10n)
-  await send({from:hub,to:config.lobby,data:await encode("withdraw",[])})
+  assert.equal(await lobbyRead(config.lobby,"credits",[hub]),0n)
+  const beforeRecipient = BigInt(await call("eth_getBalance",[payout,"latest"]))
+  await send({from:accounts[7],to:config.lobby,data:await encode("withdrawServiceFees",[])})
+  assert.equal(BigInt(await call("eth_getBalance",[payout,"latest"])),beforeRecipient+10n)
   assert.equal(await call("eth_getBalance",[config.lobby,"latest"]),"0x0")
 
   // A user-created game is identified by its module bytes, even when the renderer and the

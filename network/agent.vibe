@@ -4,7 +4,7 @@ import { accept, moveMessage, propose } from "../channel/Channel.vibe"
 import { LOBBY_ABI, MAX_PUBLISHED_WASM_BYTES, WASM_GAME_ABI, WASM_GAME_BYTECODE } from "./abi.ts"
 import { gameIdOf, NetworkError, type NetworkConfig } from "./config.vibe"
 import {
-  makeCatalog, makeLobbyWatch, readFee, readAddress, readGame, ZERO_ADDRESS,
+  makeCatalog, makeLobbyWatch, zkAvailable, readFee, readAddress, readGame,
   verifyOpening, verifyPublication, verifyRules, type Builtins
 } from "./lobby.vibe"
 import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
@@ -135,7 +135,7 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
     // module must reproduce the published initial state, before anyone pays to create a table.
     const publication = try verifyPublication(config, rules.toLowerCase() as Address)
     if (publication.moduleHash !== game) throw failed("The published module differs from this game.")
-    if (proof === 1 && (try readAddress(config, "zkVerifier")) === ZERO_ADDRESS) throw failed("ZK is unavailable.")
+    if (proof === 1 && !(try zkAvailable(config))) throw failed("ZK is unavailable.")
     const fee = try readFee(config,proof)
     const settings = "0x0000000000000000000000000000000000000000000000000000000000000000"
     return {chainId:8453,to:config.lobby,value:"0x" + fee.toString(16),
