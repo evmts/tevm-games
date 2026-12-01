@@ -13,9 +13,17 @@ const pinOf = async bytes => {
   return "sha384-" + btoa(text)
 }
 
-const verified = (bytes, headers) => new Response(bytes, {
-  headers: { "content-type": headers.get("content-type") || "application/octet-stream" }
-})
+const verified = (bytes, headers) => {
+  const out = {
+    "content-type": headers.get("content-type") || "application/octet-stream",
+    "x-content-type-options": "nosniff"
+  }
+  for (const name of ["content-security-policy", "referrer-policy"]) {
+    const value = headers.get(name)
+    if (value) out[name] = value
+  }
+  return new Response(bytes, { headers: out })
+}
 
 /** The verified response for `key` from the network. Rejects on any status or byte difference. */
 const fromNetwork = async (key, cache) => {

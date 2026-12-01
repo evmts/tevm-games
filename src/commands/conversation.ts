@@ -1,7 +1,8 @@
 import { formatSlash } from "./registry.ts"
 declare const __ARCADE_COMPANION_SHA256__:string
 async function playerContext(){
-  const route=location.hash.split("?")[0]?.slice(0,100) || "#/"
+  const rawRoute=location.hash.split("?")[0]?.slice(0,100) || "#/"
+  const route=/^(?:#?\/)?[a-zA-Z0-9/_:-]*$/.test(rawRoute) ? rawRoute : "#/"
   const context:{route:string;wallet?:string;game?:string}={route}
   try {
     const {walletSnapshot}=await import("../wallet/browser.ts")
@@ -10,7 +11,10 @@ async function playerContext(){
     if(route.startsWith("#/games")){
       const {arcade}=await import("../runtime.ts")
       const table=arcade().snapshot().table
-      if(table)context.game=JSON.stringify({game:table.game,mode:table.mode,phase:table.phase,cells:table.cells,remaining:table.remaining,options:table.options,seat:table.seat})
+      if(table){
+        const game=JSON.stringify({game:table.game,mode:table.mode,phase:table.phase,cells:table.cells,remaining:table.remaining,options:table.options,seat:table.seat})
+        if(game.length<=1000)context.game=game
+      }
     }
   } catch { /* No active game or connected account on this surface. */ }
   return context
@@ -41,9 +45,11 @@ let creating:Promise<Identity>|undefined
 function identity():Identity|null{
   const saved=localStorage.getItem(storageKey)
   if(!saved)return null
-  const record=JSON.parse(saved) as Identity
-  if(!record.id||!record.owner)throw Error("This device could not open its saved conversation.")
-  return record
+  try {
+    const record=JSON.parse(saved) as Partial<Identity>|null
+    if(!record||typeof record.id!=="string"||!record.id||typeof record.owner!=="string"||!record.owner)return null
+    return record as Identity
+  } catch { return null }
 }
 function publish(next:Partial<ChatView>){view={...view,...next}; for(const listener of listeners)listener()}
 function textOf(error:unknown){return error instanceof Error?error.message:"The arcade could not reach your agent."}
@@ -78,11 +84,18 @@ async function getOrCreate():Promise<Identity>{
   return creating
 }
 const route=(auth:Identity,path="")=>"/api/conversations/"+encodeURIComponent(auth.id)+path
-function pending(id:string):{id:string;text:string}[]{return JSON.parse(localStorage.getItem(outboxKey(id))??"[]")}
+function pending(id:string):{id:string;text:string}[]{
+  try {
+    const parsed=JSON.parse(localStorage.getItem(outboxKey(id))??"[]")
+    return Array.isArray(parsed)?parsed:[]
+  } catch { return [] }
+}
 function savePending(id:string,turns:{id:string;text:string}[]){localStorage.setItem(outboxKey(id),JSON.stringify(turns))}
 function pairing(id:string):{attachRef:string;expiresAt:number}|null{
-  const saved=JSON.parse(localStorage.getItem(attachKey(id))??"null")
-  return saved && new Date(saved.expiresAt).getTime()>Date.now()?saved:null
+  try {
+    const saved=JSON.parse(localStorage.getItem(attachKey(id))??"null")
+    return saved && new Date(saved.expiresAt).getTime()>Date.now()?saved:null
+  } catch { return null }
 }
 function connectionCommand(reference:string){
   // The downloadable file is ordinary Node.js; it prompts for the locally installed agent.
@@ -117,7 +130,7 @@ async function sync(){
     client:data.agent?.name??data.agent?.agentName??data.pairing?.agentName??"",reference:data.agent?"":ref,
     attachCommand:ref&&!data.agent?connectionCommand(ref):"",error:"",
     turns:data.turns.map(t=>({id:t.id,text:t.text,answer:t.reply?.text??"",status:t.reply?"answered":t.status??"pending",
-      actions:(t.reply?.actions??[]).map(a=>({...a,command:formatSlash(a.name,a.arguments)}))}))})
+      actions:(t.reply?.actions??[]).flatMap(a=>{try{return [{...a,command:formatSlash(a.name,a.arguments)}]}catch{return []}})}))})
 }
 function schedule(){
   clearTimeout(timer)

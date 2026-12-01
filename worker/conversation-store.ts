@@ -105,7 +105,7 @@ export class ArcadeConversations extends DurableObject {
             return active ? JSON.parse(active.context) as Context : undefined
           })
           const result = await callArcadeAgentTool(name,args,ctx)
-          check() // Honor revocation while a public read was in flight.
+          await this.locked(async()=>{ check() }) // Honor revocation while a public read was in flight.
           return result
         })
       }
@@ -115,7 +115,10 @@ export class ArcadeConversations extends DurableObject {
   private async dispatch(r:Dispatch,auth:string) {
     const {id,op,body} = r, now = Date.now()
     if (op==="create") {
-      if (!this.db.exec("SELECT id FROM sessions WHERE id=?",id).toArray().length) {
+      const existing = this.db.exec<{owner:string}>("SELECT owner FROM sessions WHERE id=?",id).toArray()[0]
+      if (existing) {
+        if (!equalDigest(existing.owner,auth)) reject(401,"Owner credential required")
+      } else {
         this.rate("new:"+r.source.slice(0,2),60*MINUTE,8); this.rate("created",24*60*MINUTE,192)
         if (this.db.exec<{n:number}>("SELECT COUNT(*) AS n FROM sessions").one().n>=12000) reject(503,"Conversation capacity reached")
         this.db.exec("INSERT INTO sessions(id,owner) VALUES(?,?)",id,auth)

@@ -33,13 +33,14 @@ async function limited(response:Response) {
 
 /** An incomplete window is never an empty result. The caller falls back to canonical receipts. */
 export async function discoverPublicBlocks(kind:IndexKind,owner:string,top:number,signal:AbortSignal):Promise<PublicWindow> {
+  const target = owner.toLowerCase()
   const from = Math.max(0,top-2047)
-  const address = "0x"+owner.slice(2).padStart(64,"0")
+  const address = "0x"+target.slice(2).padStart(64,"0")
   const logs = kind==="allowances" ? [{topic0:[approve],topic1:[address]}] : [
     {topic0:[transfer],topic1:[address]}, {topic0:[transfer],topic2:[address]},
     ...(kind==="collectibles" ? [{topic0:[single,batch],topic2:[address]},{topic0:[single,batch],topic3:[address]}] : [])
   ]
-  const transactions = kind==="history" ? [{from:[owner]},{to:[owner]}] : []
+  const transactions = kind==="history" ? [{from:[target]},{to:[target]}] : []
   const candidates:CandidateBlock[]=[]
   let next=from, headHash=""
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(3500)])

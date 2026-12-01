@@ -15,9 +15,25 @@ const approvedBy = "0x4c11239a27eedc048e22b5c163ced020cd77e3d8"
 const collector = "0x787fd1dc3b533171781e4ae1a563c1ac7b4435e4"
 const hash = "0x6713b7dbd90a01da6d17cbbe59768afecc8d681ee01031adc4545851ca8ad05a"
 
-test("indexer rejects an inconsistent receipt set",()=>{
+test("indexer rejects an inconsistent receipt set and matches mixed-case hashes and owners",()=>{
   const block={hash:"0x1",number:"0x1",timestamp:"0x1",transactions:[{hash:"0x2"}]}
   assert.throws(()=>accountEvents(block,[],owner),/Receipt and block/)
+  const mixedOwner="0x51C72848C68A965F66FA7A88855F9F7784502A7F"
+  const txHash="0x"+"ab".repeat(32)
+  const blockHash="0x"+"cd".repeat(32)
+  const events=accountEvents(
+    {hash:blockHash.toUpperCase(),number:"0x10",timestamp:"0x64",transactions:[{hash:txHash.toUpperCase(),from:mixedOwner,to:sender,value:"0x1"}]},
+    [{transactionHash:txHash,blockHash,blockNumber:"0x010",transactionIndex:"0x0",status:"0x1",logs:[{
+      removed:false,blockHash,transactionHash:txHash,address:token.address.toUpperCase(),logIndex:"0x0",
+      topics:["0xDDF252AD1BE2C89B69C2B068FC378DAA952BA7F163C4A11628F55A4DF523B3EF","0x000000000000000000000000"+owner.slice(2),"0x000000000000000000000000"+sender.slice(2)],
+      data:"0x"+"0".repeat(63)+"5"
+    }]}],
+    mixedOwner
+  )
+  assert.equal(events.length,2)
+  assert.equal(events[0].kind,"erc20-transfer")
+  assert.equal(events[0].amount,5n)
+  assert.equal(events[1].kind,"transaction")
 })
 
 test("ERC-1155 batch preserves token IDs, quantities and rejects inconsistent offsets",()=>{

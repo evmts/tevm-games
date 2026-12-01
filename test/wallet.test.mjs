@@ -35,6 +35,11 @@ test("a Base wallet previews locally and rechecks the reviewed identity before b
   await rpc("anvil_setCode",[contract,"0x60006000fd"])
   await rpc("evm_mine")
   await assert.rejects(onFork(previewAtHead(account,{to:contract})),/reject/i)
+  // A token whose approve(spender, 0) returns false (32 zero bytes) must be rejected in both preview and submit.
+  await rpc("anvil_setCode",[contract,"0x60206000f3"])
+  await rpc("evm_mine")
+  const falseApprove={to:contract,value:"0x0",data:"0x095ea7b3"+"0".repeat(24)+target.slice(2).toLowerCase()+"0".repeat(64)}
+  await assert.rejects(onFork(previewAtHead(account,falseApprove)),/refused allowance/i)
   let identity=account
   let chain="0x2105"
   let sent=0
@@ -49,6 +54,7 @@ test("a Base wallet previews locally and rechecks the reviewed identity before b
   const run=e=>Effect.runPromise(Effect.provide(e,wallet))
   assert.deepEqual(await run(walletIdentity(false)),{address:account,chainId:chain})
   assert.equal(Number(await run(readBalance(account))),10000)
+  await assert.rejects(run(submitReviewed(falseApprove,account,()=>true)),/refused this allowance/i)
   await assert.rejects(run(submitReviewed(tx,target,()=>true)))
   chain="0x1"
   await assert.rejects(run(submitReviewed(tx,account,()=>true)))

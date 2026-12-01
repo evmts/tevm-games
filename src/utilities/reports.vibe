@@ -162,7 +162,7 @@ effect function freshEthUsd(now: number) {
   const quote = ethUsd() catch () => null
   if (quote === null) return null
   const age = (try Effect.try(() => BigInt(now))) - quote.updatedAt
-  if (quote.updatedAt === 0n || age < 0n || age > 7200n) return null
+  if (quote.updatedAt === 0n || age < -300n || age > 7200n) return null
   return quote
 }
 
@@ -737,7 +737,7 @@ effect function liquidityReport(ctx: Context) {
     const forward = a.address < b.address
     const top = (forward ? square : q) * 10n ** (try Effect.try(() => BigInt(a.decimals))) * 100000000n
     const bottom = (forward ? q : square) * 10n ** (try Effect.try(() => BigInt(b.decimals)))
-    const price = bottom === 0n ? "no price yet" : "1 " + a.symbol + " = " + (try Effect.try(() => formatUnits(top / bottom, 8))) + " " + b.symbol
+    const price = state.sqrtPriceX96 === 0n || bottom === 0n ? "no price yet" : "1 " + a.symbol + " = " + (try Effect.try(() => formatUnits(top / bottom, 8))) + " " + b.symbol
     rows.push(row(
       tier(state.fee) + " pool",
       price + " · holds " + (try Effect.try(() => trimUnits(heldA, a.decimals, 4))) + " " + a.symbol + " and " +

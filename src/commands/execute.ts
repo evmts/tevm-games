@@ -132,8 +132,9 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
   if(id==="game.lobbies") {await store.refreshLobbies();const lobbies=store.snapshot().lobbies;if(lobbies.error) throw new Error(lobbies.error);return state("Open lobbies",lobbies.items)}
   if(id==="game.practice" || id==="game.restart") {
     if(origin==="agent") return review(item.label,"#/games")
+    if(snapshot()?.mode==="live") throw new Error("Leave the live table first.")
     const game=id==="game.practice"?args.game:snapshot()?.game
-    if(game!=="lines" && game!=="takeaway" || snapshot()?.mode==="live") throw new Error("Open a local practice table first.")
+    if(game!=="lines" && game!=="takeaway") throw new Error("Open a local practice table first.")
     await store.startPractice(game)
     const table=snapshot()
     if(!table || table.error) throw new Error(table?.error??"Practice did not start.")

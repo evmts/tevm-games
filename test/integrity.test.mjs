@@ -270,6 +270,7 @@ test("the offline shell installs every file after checking it, then serves it of
   }
   const page = await shell.request("/index.html?game=0x01")
   assert.equal(page.headers.get("content-type"), "text/html")
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff")
   assert.equal(sha384(Buffer.from(await page.arrayBuffer())), shell.pins["/"])
   assert.equal(shell.request("/api/catalog"), undefined, "the worker leaves unpinned paths alone")
   assert.equal(shell.request("/assets/index-a1.js?x=1"), undefined)

@@ -7,7 +7,7 @@ import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
 import * as chain from "../src/utilities/chain.vibe"
 import { classify, sendEthCall, sendUsdcCall, revokeCall, wrapCall, unwrapCall } from "../src/utilities/calls.ts"
 import { USDC, WETH } from "../src/utilities/registry.ts"
-import { ZERO_ADDRESS, parseUnits, trimUnits } from "../src/utilities/units.ts"
+import { ZERO_ADDRESS, parseUnits, plain, trimUnits } from "../src/utilities/units.ts"
 
 const recipient = "0x0000000000000000000000000000000000000001"
 const encode = async (name, types, args) => {
@@ -35,6 +35,7 @@ test("reviewed calls match Voltaire ABI encoding and only allow validated destin
   assert.equal(parseUnits((max + 1n).toString(), 0), null)
   assert.equal(parseUnits("1.000001", 6), 1000001n)
   for (const precision of [-1, 1.5, Infinity, 999999999]) assert.equal(parseUnits("1", precision), null)
+  assert.equal(plain("USD\u202eC\u200f\u2066\ufeff"), "USDC")
 })
 
 const endpoint = process.env.ARCADE_UTILITIES_BASE_RPC

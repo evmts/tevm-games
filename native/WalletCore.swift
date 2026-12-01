@@ -123,9 +123,9 @@ struct BaseRPC: PlayerRPC {
             guard allowance.range(of:"^0x[0-9a-fA-F]{64}$",options:.regularExpression) != nil else {throw WalletError("The token did not return a valid ERC-20 allowance.")}
         }
         let remote=try await rpc.request("eth_call",[envelope,block])
-        let local=try await preview.simulate(envelope,at:block)
+        let local=try await preview.simulate(envelope,at:block).lowercased()
         let successWord="0x"+String(repeating:"0",count:63)+"1"
-        guard local.lowercased()==remote.lowercased(),asset != "USDC" || local==successWord,
+        guard local==remote.lowercased(),asset != "USDC" || local==successWord,
               asset != "Revoke" || local=="0x" || local==successWord,
               !["Wrap","Unwrap"].contains(asset) || local=="0x" else {
             throw WalletError("The local ZEVM transfer simulation differs from Base.")

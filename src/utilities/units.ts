@@ -138,9 +138,9 @@ export function rayPercent(ray: bigint): string {
   return formatUnits(ray / 10n ** 21n, 4).replace(/(\.\d{2})\d+$/, "$1") + "%"
 }
 
-/** Indexer text is untrusted: keep printable characters and bound the length. */
+/** Indexer text is untrusted: keep printable characters, drop bidi controls and bound the length. */
 export function plain(value: unknown, limit = 64): string {
   if (typeof value !== "string") return ""
-  const clean = value.replace(/[^\x20-\x7e -￿]/g, "").trim()
+  const clean = value.replace(/[^\x20-\x7e\u00a0-\ufffd]|[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "").trim()
   return clean.length > limit ? clean.slice(0, limit) + "…" : clean
 }

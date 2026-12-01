@@ -20,5 +20,7 @@ test("public positional commands and quoted MCP arguments validate identically",
   assert.deepEqual(parseSlash('/utility.tokens query="USD Coin"').arguments,{query:"USD Coin"})
   assert.deepEqual(parseSlash("/send 5 USDC to 0xabcd").arguments,{amount:"5",asset:"usdc",to:"0xabcd"})
   for(const text of ["/nope","/play malformed","/play lines takeaway","/request amount=2 amount=3","/send arbitrary=0","/wallet constructor=oops"]) assert.throws(()=>parseSlash(text))
+  assert.throws(()=>parseSlash('/tokens query="bad\\x41"'),/Check the command arguments/)
+  assert.equal(validateCommand("utility.send",{asset:" usdc ",to:"0xabcd",amount:"1"}).args.asset,"usdc")
   for(const key of ["__proto__","constructor","transaction","sign","confirm"]) assert.throws(()=>validateCommand("utility.send",{[key]:"foo"}))
 })

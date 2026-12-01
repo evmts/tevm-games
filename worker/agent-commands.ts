@@ -45,7 +45,11 @@ async function readOrPrepare(action:Action,account:unknown,context:Context){
  const wallet=account??context.wallet??null
  if(wallet!==null && (typeof wallet!=="string"||!/^0x[\da-fA-F]{40}$/.test(wallet)))throw Error("Enter a valid public Base address.")
  if(id==="game.catalog")return {kind:"report",games:Object.entries(GAME_COPY).map(([id,g])=>({id,name:g.name,rule:g.rule})),action}
- if(id==="game.table")return {kind:"state",table:context.game?JSON.parse(context.game):null,action}
+ if(id==="game.table"){
+   let table:unknown=null
+   if(context.game){try{table=JSON.parse(context.game)}catch{table=context.game}}
+   return {kind:"state",table,action}
+ }
  if(id==="wallet.status")return {kind:"state",account:wallet,chain:"Base",action}
  if(!id.startsWith("utility.")&&id!=="explorer.lookup" && id!=="wallet.refresh")return {kind:"device",action}
  const http=Layer.merge(FetchHttpClient.layer,Layer.succeed(HttpClient.TracerPropagationEnabled,false))

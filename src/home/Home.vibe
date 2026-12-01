@@ -287,7 +287,7 @@ export const HomeNoDeps = Html.component({
           h.span.class("hm-balance-unit").children(" ETH")
         )
         : h.p.class("hm-balance hm-balance-empty").children(
-          reading ? "Reading balance…" : wallet.error !== "" ? "Balance unavailable" : "Balance unavailable"
+          reading ? "Reading balance…" : "Balance unavailable"
         )
       return [
         h.div.class("hm-figure").attr("aria-live", "polite").children(

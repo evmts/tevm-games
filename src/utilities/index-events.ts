@@ -38,23 +38,27 @@ export function erc1155Values(signature:string, data:string) {
 
 /** Read only indexed owners; an unrelated address embedded in event data never counts as a transfer. */
 export function accountEvents(block:BlockObject<true>|BlockObject<false>, receipts:readonly ReceiptObject[], owner:string):IndexEvent[] {
+  const target = owner.toLowerCase()
+  const blockHash = block.hash.toLowerCase()
+  const blockNumber = BigInt(block.number)
   const byHash = new Map(receipts.map(r=>[r.transactionHash.toLowerCase(),r]))
   const events:IndexEvent[] = []
   for (const tx of block.transactions) {
-    const hash = typeof tx === "string" ? tx : tx.hash
-    const r = byHash.get(hash.toLowerCase())
-    if (!r || r.blockHash !== block.hash || r.blockNumber !== block.number) throw Error("Receipt and block do not match.")
-    const common = {hash,block:BigInt(block.number),timestamp:Number(BigInt(block.timestamp)),index:Number(BigInt(r.transactionIndex)),success:BigInt(r.status)===1n}
+    const hash = (typeof tx === "string" ? tx : tx.hash).toLowerCase()
+    const r = byHash.get(hash)
+    if (!r || r.blockHash.toLowerCase() !== blockHash || BigInt(r.blockNumber) !== blockNumber) throw Error("Receipt and block do not match.")
+    const common = {hash,block:blockNumber,timestamp:Number(BigInt(block.timestamp)),index:Number(BigInt(r.transactionIndex)),success:BigInt(r.status)===1n}
     if (typeof tx !== "string") {
       const from=tx.from.toLowerCase(), to=tx.to?.toLowerCase() ?? r.contractAddress?.toLowerCase() ?? null
-      if (owner === from || owner === to) events.push({...common,kind:"transaction",from,to,contract:null,amount:BigInt(tx.value),log:null})
+      if (target === from || target === to) events.push({...common,kind:"transaction",from,to,contract:null,amount:BigInt(tx.value),log:null})
     }
     for (const log of r.logs) {
-      if (log.removed || log.blockHash !== block.hash || log.transactionHash !== hash) continue
-      const [signature,first,second,id] = log.topics
+      if (log.removed || log.blockHash.toLowerCase() !== blockHash || log.transactionHash.toLowerCase() !== hash) continue
+      const [rawSignature,first,second,id] = log.topics
+      const signature = rawSignature?.toLowerCase()
       if ((signature===SINGLE || signature===BATCH) && log.topics.length===4) {
         const from=topicAddress(second), to=topicAddress(id)
-        if (from && to && (owner===from || owner===to)) {
+        if (from && to && (target===from || target===to)) {
           for (const value of erc1155Values(signature,log.data)) {
             events.push({...common,kind:"erc1155-transfer",from,to,contract:log.address.toLowerCase() as Address,log:Number(BigInt(log.logIndex)),...value})
           }
@@ -63,11 +67,11 @@ export function accountEvents(block:BlockObject<true>|BlockObject<false>, receip
       }
       if (signature !== TRANSFER && signature !== APPROVAL) continue
       const from = topicAddress(first), to = topicAddress(second)
-      if (!from || !to || (owner!==from && owner!==to)) continue
+      if (!from || !to || (target!==from && target!==to)) continue
       const base = {...common,from,to,contract:log.address.toLowerCase() as Address,log:Number(BigInt(log.logIndex))}
       if (log.topics.length===3 && /^0x[0-9a-f]{64}$/i.test(log.data)) {
         if (signature===TRANSFER) events.push({...base,kind:"erc20-transfer",amount:BigInt(log.data)})
-        else if (owner===from) events.push({...base,kind:"erc20-approval",amount:BigInt(log.data)})
+        else if (target===from) events.push({...base,kind:"erc20-approval",amount:BigInt(log.data)})
       } else if (signature===TRANSFER && log.topics.length===4 && id && /^0x[0-9a-f]{64}$/i.test(id) && log.data==="0x") {
         events.push({...base,kind:"erc721-transfer",amount:1n,tokenId:BigInt(id)})
       }

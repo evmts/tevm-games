@@ -46,8 +46,9 @@ export effect function submitReviewed(tx:WalletTransaction, account:string, stil
     throw new WalletIssue({message:"The wallet or network changed. Review this payment again."})
   const call = {from:identity.address,to:tx.to,value:tx.value ?? "0x0",data:tx.data ?? "0x"}
   const result = try rpc<string>("eth_call", [call, "latest"])
-  if (call.data.slice(0,10).toLowerCase() === "0xa9059cbb" && /^0x0{64}$/i.test(result))
-    throw new WalletIssue({message:"The token refused this transfer."})
+  const selector = call.data.slice(0,10).toLowerCase()
+  if ((selector === "0xa9059cbb" || selector === "0x095ea7b3") && /^0x0{64}$/i.test(result))
+    throw new WalletIssue({message:selector === "0xa9059cbb" ? "The token refused this transfer." : "The token refused this allowance change."})
   try rpc("eth_estimateGas", [call])
   const finalIdentity = try walletIdentity(false)
   if (!stillSelected() || finalIdentity.address !== identity.address || finalIdentity.chainId !== BASE_CHAIN)

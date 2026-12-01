@@ -620,7 +620,7 @@ export class HomeStore {
       phase: this.walletPhase,
       address: live?.address ?? "",
       chain: chain === null ? "" : BASE_CHAINS[chain] ?? `Chain ${chain}`,
-      onBase: chain !== null && chain in BASE_CHAINS,
+      onBase: chain === 8453,
       balance: live?.balance ?? "",
       usdc: live?.usdc ?? "",
       error: live?.error ?? this.walletFault,

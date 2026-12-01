@@ -4,7 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { routeConversation } from "../worker/conversation-http.ts"
+import { ConversationError, routeConversation } from "../worker/conversation-http.ts"
+import { handleConversationMcp } from "../worker/conversation-mcp.ts"
 import routing from "../deploy/domain/vercel.json" with {type:"json"}
 import { startWorker } from "./worker.mjs"
 
@@ -99,12 +100,22 @@ test("hosted conversations require PKCE, explicit code consent and a live turn l
   const cancelled=(await call("conversation_next")).structuredContent
   assert.equal((await rpc(path+"/cancel",{id:"cancelled"},owner)).body.turn.status,"cancelled")
   assert.equal((await call("conversation_respond",{turnId:"cancelled",lease:cancelled.lease,text:"late"})).isError,true)
-  await rpc(path+"/turns",{id:"revoked",text:"Change agents"},owner)
+  await rpc(path+"/turns",{id:"revoked",text:"Change agents",context:{route:"/games/takeaway",game:"plain text table summary"}},owner)
   assert.equal((await call("conversation_next")).structuredContent.turn.id,"revoked")
+  assert.equal((await call("arcade_run",{name:"game.table",arguments:{}})).structuredContent.table,"plain text table summary")
   await rpc(path+"/revoke",{},owner)
   assert.equal((await mcp("ping")).status,401)
   const revoked=(await rpc(path,undefined,owner)).body
   assert.equal(revoked.agent,null);assert.equal(revoked.pairing,null);assert.equal(revoked.turns.at(-1).status,"pending")
+  // Mid-flight 401/429 errors must propagate out of MCP rather than collapsing into HTTP 200 isError.
+  await assert.rejects(
+    handleConversationMcp({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"conversation_read",arguments:{}}},[],async()=>{throw new ConversationError(401,"Agent credential required")}),
+    err=>err instanceof ConversationError && err.status===401
+  )
+  await assert.rejects(
+    handleConversationMcp({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"conversation_read",arguments:{}}},[],async()=>{throw new ConversationError(429,"Request limit reached; retry later")}),
+    err=>err instanceof ConversationError && err.status===429
+  )
 })
 
 

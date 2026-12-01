@@ -9,8 +9,17 @@ import {createInterface} from "node:readline"
 import {createInterface as promptInterface} from "node:readline/promises"
 import {setTimeout as delay} from "node:timers/promises"
 
-const [mode,...words]=process.argv.slice(2)
-const opt=(k,fallback)=>words.includes(k)?words[words.indexOf(k)+1]:fallback
+const [mode,...rawWords]=process.argv.slice(2)
+const separator=rawWords.indexOf("--")
+const words=separator>=0?rawWords.slice(0,separator):rawWords
+const extraArgv=separator>=0?rawWords.slice(separator+1):[]
+function opt(k,fallback){
+ const i=words.indexOf(k)
+ if(i<0)return fallback
+ const value=words[i+1]
+ if(value===undefined||value.startsWith("--"))throw Error("Missing value for "+k+".")
+ return value
+}
 const stateDir=resolve(opt("--store",join(homedir(),".tevm-games","agents")))
 const script=fileURLToPath(import.meta.url)
 const print=(...args)=>console.error(...args)
@@ -58,7 +67,7 @@ async function pair(reference){
  if(!["claude","codex","acp","mcp"].includes(agent))throw Error("Unknown agent.")
  const binary=opt("--bin",agent)
  if(agent==="acp"&&!words.includes("--bin"))throw Error("Specify your ACP agent executable with --bin.")
- const argv=words.includes("--")?words.slice(words.indexOf("--")+1):[]
+ const argv=extraArgv
  const origin=endpoint(opt("--origin","https://games.tevm.sh")).origin
  const verifier=randomBytes(32).toString("base64url")
  const codeChallenge=createHash("sha256").update(verifier).digest("base64url")

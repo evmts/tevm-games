@@ -75,8 +75,9 @@ export function validateCommand(id:string,args:CommandArgs={}) {
   for(const [key,value] of Object.entries(args)) {
     const f=accepted.get(key)
     if(!f || typeof value!=="string" || value.length>(id==="game.authored-move" && key==="data"?2050:240) || /[\x00-\x1f\x7f]/.test(value)) throw new Error("Invalid field: "+key)
-    if(f.kind==="choice" && !f.options.some(option=>option.value===value)) throw new Error("Choose a listed "+f.label.toLowerCase()+".")
-    result[key]=value.trim()
+    const trimmed=value.trim()
+    if(f.kind==="choice" && !f.options.some(option=>option.value===trimmed)) throw new Error("Choose a listed "+f.label.toLowerCase()+".")
+    result[key]=trimmed
   }
   return {item,args:Object.fromEntries(item.fields.map(f=>[f.key,result[f.key]??f.initial]))}
 }
@@ -108,7 +109,11 @@ export function parseSlash(text:string):{name:string;arguments:Record<string,str
   while(rest) {
     const part=/^(?:([a-zA-Z][a-zA-Z0-9]*)=)?(("(?:[^"\\]|\\.)*")|[^\s"]+)(?=\s|$)/.exec(rest)
     if(!part) throw new Error("Check the command arguments and quotation marks.")
-    const key=part[1],value=part[3] ? JSON.parse(part[3]) : part[2]!
+    const key=part[1]
+    let value:string
+    if(part[3]) {
+      try { value=JSON.parse(part[3]) } catch { throw new Error("Check the command arguments and quotation marks.") }
+    } else value=part[2]!
     if(key){if(Object.hasOwn(args,key)) throw new Error("Duplicate field: "+key);args[key]=value}
     else values.push(value)
     rest=rest.slice(part[0].length).trim()

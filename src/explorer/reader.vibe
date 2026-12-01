@@ -145,7 +145,7 @@ export effect function readExplorer(input:string) {
   const tx = try getTransactionByHash(hash)
   if (tx) {
     const receipt = try getTransactionReceipt(hash)
-    if (receipt && (receipt.transactionHash.toLowerCase() !== hash || tx.blockHash !== receipt.blockHash)) throw error("Base changed this transaction’s block. Refresh to read its current receipt.")
+    if (receipt && (receipt.transactionHash.toLowerCase() !== hash || tx.blockHash?.toLowerCase() !== receipt.blockHash?.toLowerCase())) throw error("Base changed this transaction’s block. Refresh to read its current receipt.")
     return try displayTransaction(tx,receipt,route)
   }
   const block = try getBlockByHash(hash,true)

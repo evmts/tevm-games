@@ -181,6 +181,11 @@ export async function handleConversationMcp(
       try {
         return result(id, toolResult(await call(name, args)));
       } catch (e) {
+        const status =
+          typeof e === "object" && e !== null && "status" in e
+            ? (e as { status?: unknown }).status
+            : undefined;
+        if (status === 401 || status === 429) throw e;
         return result(id, {
           content: [{ type: "text", text: failureMessage(e) }],
           isError: true,
