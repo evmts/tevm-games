@@ -70,3 +70,71 @@ test("the rules reject malformed states, seats and moves", async () => {
   assert.equal(await run(resultOf(lines, "0x010201010202020101")), 3)
   assert.equal(await run(resultOf(takeaway, "0x0000")), 2)
 })
+
+test("randomized legal playouts preserve game invariants and always terminate", async () => {
+  const { lines, takeaway } = artifacts
+  let seed = 0x51a7f00d
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed
+  }
+
+  // Lines: 24 deterministic playouts verifying monotonic fills, turn alternation, and valid terminal codes.
+  const linesOutcomes = new Set()
+  for (let gameIdx = 0; gameIdx < 24; gameIdx++) {
+    let state = await run(stateAfter(lines))
+    let turn = 0
+    while (true) {
+      const code = await run(resultOf(lines, state))
+      if (code !== 0) {
+        assert.ok(code === 1 || code === 2 || code === 3, "unexpected Lines result: " + code)
+        assert.ok(turn >= 5 && turn <= 9, "Lines terminated at impossible turn: " + turn)
+        linesOutcomes.add(code)
+        break
+      }
+      const board = Buffer.from(state.slice(2), "hex")
+      const empty = []
+      for (let i = 0; i < 9; i++) if (board[i] === 0) empty.push(i)
+      assert.equal(9 - empty.length, turn)
+      const cell = empty[nextRand() % empty.length]
+      const seat = turn % 2
+      const next = await run(stateAfter(lines, { state, seat, data: "0x0" + cell.toString(16) }))
+      const nextBoard = Buffer.from(next.slice(2), "hex")
+      assert.equal(nextBoard[cell], seat + 1)
+      state = next
+      turn++
+    }
+  }
+  assert.ok(linesOutcomes.has(1) && linesOutcomes.has(2), "expected both seat wins in Lines playouts")
+
+  // Takeaway: 24 deterministic playouts verifying strictly decreasing pile, alternating seats, and exact winner.
+  const takeawayWinners = new Set()
+  for (let gameIdx = 0; gameIdx < 24; gameIdx++) {
+    let state = await run(stateAfter(takeaway))
+    let prevRemaining = 13
+    let expectedSeat = 0
+    while (true) {
+      const code = await run(resultOf(takeaway, state))
+      const [remaining, nextSeat] = Buffer.from(state.slice(2), "hex")
+      assert.equal(nextSeat, expectedSeat)
+      if (code !== 0) {
+        assert.equal(remaining, 0)
+        // Last mover wins: if nextSeat === 1, seat 0 took last piece (code 1); if nextSeat === 0, seat 1 won (code 2).
+        assert.equal(code, 2 - nextSeat)
+        takeawayWinners.add(code)
+        break
+      }
+      assert.ok(remaining > 0 && remaining <= prevRemaining)
+      const maxTake = Math.min(3, remaining)
+      const take = (nextRand() % maxTake) + 1
+      const next = await run(stateAfter(takeaway, { state, seat: expectedSeat, data: "0x0" + take.toString(16) }))
+      const [nextRemaining, seatAfter] = Buffer.from(next.slice(2), "hex")
+      assert.equal(nextRemaining, remaining - take)
+      assert.equal(seatAfter, 1 - expectedSeat)
+      prevRemaining = nextRemaining
+      expectedSeat = seatAfter
+      state = next
+    }
+  }
+  assert.deepEqual([...takeawayWinners].sort(), [1, 2])
+})

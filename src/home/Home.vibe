@@ -49,12 +49,12 @@ const HomeViewSchema = Schema.Struct({
   outlet: Schema.Struct({ phase: Load, title: Schema.String, category: Schema.String, error: Schema.String })
 })
 
-const HomeModel = Schema.Struct({
-  busy: Schema.Boolean,
-  query: Schema.String,
-  category: Schema.String,
+schema HomeModel {
+  busy: boolean
+  query: string
+  category: string
   view: HomeViewSchema
-})
+}
 
 export const HomeMessage = UiSchema.TaggedEnum({
   Requested: { intent: IntentSchema },

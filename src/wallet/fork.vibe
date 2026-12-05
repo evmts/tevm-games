@@ -11,14 +11,16 @@ export effect function previewAtHead(from:string, tx:WalletTransaction) {
   const blockNumber = try asNumber(anchor.number)
   const value = try asNumber(tx.value ?? "0x0")
   const network = try Transport
-  const result = try Effect.provide(forkSimulate({blockNumber,from,to:tx.to,data:tx.data,value,gas:1500000n}),ReplayRpcLayer(network))
-  if (result.status!=="success") throw new PreviewIssue({message:"Local Tevm execution rejected this transaction."})
-  const selector = tx.data?.slice(0,10).toLowerCase()
-  if ((selector==="0xa9059cbb" || selector==="0x095ea7b3") && result.output.length===32 && result.output.every(byte=>byte===0))
-    throw new PreviewIssue({message:selector==="0xa9059cbb" ? "Local Tevm execution returned a refused token transfer." : "Local Tevm execution returned a refused allowance change."})
-  const check=try getBlockByNumber(anchor.number)
-  if (check?.hash.toLowerCase()!==anchor.hash.toLowerCase()) throw new PreviewIssue({message:"Base reorganized during the preview. Try again."})
-  return {status:result.status,gasUsed:result.gasUsed.toString(),blockNumber:blockNumber.toString(),calls:1}
+  provide ReplayRpcLayer(network) {
+    const result = try forkSimulate({blockNumber,from,to:tx.to,data:tx.data,value,gas:1500000n})
+    if (result.status!=="success") throw new PreviewIssue({message:"Local Tevm execution rejected this transaction."})
+    const selector = tx.data?.slice(0,10).toLowerCase()
+    if ((selector==="0xa9059cbb" || selector==="0x095ea7b3") && result.output.length===32 && result.output.every(byte=>byte===0))
+      throw new PreviewIssue({message:selector==="0xa9059cbb" ? "Local Tevm execution returned a refused token transfer." : "Local Tevm execution returned a refused allowance change."})
+    const check=try getBlockByNumber(anchor.number)
+    if (check?.hash.toLowerCase()!==anchor.hash.toLowerCase()) throw new PreviewIssue({message:"Base reorganized during the preview. Try again."})
+    return {status:result.status,gasUsed:result.gasUsed.toString(),blockNumber:blockNumber.toString(),calls:1}
+  }
 }
 function callCount(frame:CallFrame):number { return 1+frame.calls.reduce((n,child)=>n+callCount(child),0) }
 export effect function replayConfirmed(hash:string) {
@@ -28,10 +30,12 @@ export effect function replayConfirmed(hash:string) {
   if (!tx?.blockNumber || !receipt || tx.blockHash?.toLowerCase()!==receipt.blockHash.toLowerCase()) throw new PreviewIssue({message:"This transaction has no confirmed receipt."})
   const network=try Transport
   const blockNumber=try asNumber(tx.blockNumber)
-  const result=try Effect.provide(forkTraceTransaction(hash,blockNumber),ReplayRpcLayer(network))
-  const check=try getBlockByNumber(tx.blockNumber)
-  if (check?.hash.toLowerCase()!==receipt.blockHash.toLowerCase()) throw new PreviewIssue({message:"The block changed during replay. Try again."})
-  const status=result.frame.error ? "reverted" : "success"
-  if ((receipt.status==="0x1")!==(status==="success")) throw new PreviewIssue({message:"Local execution disagreed with the Base receipt."})
-  return {status,gasUsed:result.frame.gasUsed.toString(),calls:callCount(result.frame),blockNumber:blockNumber.toString()}
+  provide ReplayRpcLayer(network) {
+    const result=try forkTraceTransaction(hash,blockNumber)
+    const check=try getBlockByNumber(tx.blockNumber)
+    if (check?.hash.toLowerCase()!==receipt.blockHash.toLowerCase()) throw new PreviewIssue({message:"The block changed during replay. Try again."})
+    const status=result.frame.error ? "reverted" : "success"
+    if ((receipt.status==="0x1")!==(status==="success")) throw new PreviewIssue({message:"Local execution disagreed with the Base receipt."})
+    return {status,gasUsed:result.frame.gasUsed.toString(),calls:callCount(result.frame),blockNumber:blockNumber.toString()}
+  }
 }

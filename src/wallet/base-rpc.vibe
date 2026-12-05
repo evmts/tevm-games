@@ -7,8 +7,8 @@ export const BASE_BACKUP_RPC = "https://base-rpc.publicnode.com"
 export function publicBaseTransport(endpoint:string) {
   if (endpoint !== BASE_RPC) return HttpTransport(endpoint)
   const transport = Layer.effect(Transport, effect {
-    const primary = try Effect.provide(Transport,HttpTransport(BASE_RPC))
-    const alternate = try Effect.provide(Transport,HttpTransport(BASE_BACKUP_RPC))
+    const primary = try effect { provide HttpTransport(BASE_RPC) { return try Transport } }
+    const alternate = try effect { provide HttpTransport(BASE_BACKUP_RPC) { return try Transport } }
     const checked = try cached(effect {
       if ((try alternate.request<string>("eth_chainId",[])) !== "0x2105")
         throw new TransportError({transport:"http",method:"eth_chainId",message:"The alternate read service is not on Base."})

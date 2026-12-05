@@ -51,7 +51,7 @@ test("real local RPC supplies mined receipts, address history and explicit wrong
   assert.equal(props(tx).Value,"0.000000001 ETH")
   const block = await lookup(runtime,locationQuery(tx.fields.find(f=>f.name==="Block").cell.target))
   assert.equal(block.subtitle,receipt.blockHash)
-  assert.equal(block.sections[0].rows[0][0].value,hash)
+  assert.equal(block.sections[0].rows[0][0].value,hash,"block rows: "+JSON.stringify(block.sections[0].rows))
   const address = await lookup(runtime,to+"?before=1")
   assert.match(address.range,/Scanned blocks 0–1/)
   assert.equal(address.sections[0].rows[0][1].value,hash)

@@ -66,7 +66,12 @@ test("a Base wallet previews locally and rechecks the reviewed identity before b
   identity=account;changeOnEstimate=false
   assert.equal(sent,0)
   const hash=await run(submitReviewed(tx,account,()=>true))
-  const receipt=await rpc("eth_getTransactionReceipt",[hash])
+  let receipt=null
+  for(let attempt=0;attempt<50 && !receipt;attempt++){
+    receipt=await rpc("eth_getTransactionReceipt",[hash])
+    if(!receipt)await new Promise(resolve=>setTimeout(resolve,50))
+  }
+  assert.ok(receipt,"expected transaction receipt for "+hash)
   assert.equal(receipt.status,"0x1")
   assert.equal(sent,1)
   const replay=await onFork(replayConfirmed(hash))

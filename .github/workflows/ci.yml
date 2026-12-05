@@ -22,6 +22,10 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: '0.16.0'
+
       - uses: foundry-rs/foundry-toolchain@v1
 
       - name: Install dependencies
