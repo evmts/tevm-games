@@ -1,5 +1,7 @@
 # Base Arcade
 
+[![CI](https://github.com/evmts/tevm-games/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Base Arcade brings 20 Base utilities and two games together on the web and Mac. Look up a transaction, request USDC by QR, check a lending position, or play Lines and Takeaway. [Open the arcade](https://games.tevm.sh/) · [Catalog and verification](docs/arcade.md) · [Mac wallet](native/README.md)
 
 Games use Zig rules compiled to WebAssembly and a Zig/raylib board. The web client caches practice games for offline play. VibeLang powers the Effect UI shell, channel replay, lobby access and Smithers workflows.
