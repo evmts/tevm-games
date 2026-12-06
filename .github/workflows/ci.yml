@@ -34,6 +34,12 @@ jobs:
       - name: Run tests
         run: bun run test
 
+      - name: Run WASM fuzz suite
+        run: bun run test:fuzz
+
+      - name: Run WASM benchmark smoke
+        run: bun run bench -- --smoke
+
       - name: Build web app
         run: bun run build
 

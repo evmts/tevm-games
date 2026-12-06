@@ -10,6 +10,8 @@
     "dev": "vite",
     "build": "vibelang -p tsconfig.json && vite build && vite build --config worker.vite.config.ts",
     "test": "node --import=vibelang/register --test test/*.test.mjs runtime/test.mjs prover/test/*.mjs",
+    "test:fuzz": "node --import=vibelang/register --test test/fuzz.mjs",
+    "bench": "node bench/run.mjs",
     "test:proof": "node --import=vibelang/register test/proof/verify.mjs",
     "test:contracts": "forge test --root contracts",
     "deploy:base": "node --import=vibelang/register scripts/deploy-base.mjs",
