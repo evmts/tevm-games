@@ -1,0 +1,21 @@
+name = "TevmGamesVerify"
+defaultTargets = ["TevmGamesSpec", "TevmGamesVerify", "tevm-games-lean-ref"]
+
+# Executable Lean 4 reference specification of the game ABI (games/abi.zig), the two
+# first-party games (games/takeaway.zig, games/lines.zig), the channel replay protocol
+# (channel/Channel.vibe, channel/Journal.vibe) and the lobby escrow ledger
+# (contracts/src/GameLobby.sol). No dependencies beyond the Lean 4 core library.
+[[lean_lib]]
+name = "TevmGamesSpec"
+globs = ["TevmGamesSpec.+"]
+
+# Machine-checked theorems about the specification. `TevmGamesVerify.Audit` fails the
+# build if any theorem depends on `sorryAx` or on an axiom outside Lean's standard three.
+[[lean_lib]]
+name = "TevmGamesVerify"
+globs = ["TevmGamesVerify.+"]
+
+# Streaming differential-fuzz oracle: `lake exe tevm-games-lean-ref` (see test/differential.mjs).
+[[lean_exe]]
+name = "tevm-games-lean-ref"
+root = "TevmGamesSpec.Main"

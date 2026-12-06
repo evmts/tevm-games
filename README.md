@@ -1,6 +1,6 @@
 # Base Arcade (`tevm-games`)
 
-[![CI](https://github.com/evmts/tevm-games/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/evmts/tevm-games/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/ci.yml) [![Verify](https://github.com/evmts/tevm-games/actions/workflows/verify.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/verify.yml) [![Fuzz](https://github.com/evmts/tevm-games/actions/workflows/fuzz.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/fuzz.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Local-first browser and macOS arcade bringing 20 Base utilities, Zig/WASM games, raylib boards, and verifiable state channels on Base together. Look up a transaction, request USDC by QR, check a lending position, or play Lines and Takeaway.
 
@@ -57,17 +57,55 @@ The repository includes the compiled games, interpreter, raylib renderer, and co
 ```sh
 bun run build                # VibeLang typecheck + Vite web & Cloudflare Worker builds
 bun run test                 # Node integration, WASM runtime & prover suites (needs Zig 0.16.0, solc, anvil)
-bun run test:fuzz            # WASM playout & adversarial fuzz suite (600 playouts, 2,000+ malformed probes)
-bun run bench                # WASM tick/playout & state encoding benchmarks (add -- --smoke for CI mode)
+bun run test:fuzz            # Playout, malformed-input and hostile-module fuzz (wasmi against V8 on generated modules)
+bun run test:differential    # Compiled Zig modules against the Lean 4 reference and wasmi (run verify:lean first)
+bun run test:zig             # Every state, seat and move of both games, natively with Zig safety checks on
+bun run verify:lean          # Lean 4.35.0 proofs, axiom audit and the reference oracle (lake build)
+bun run verify:smt           # Z3 proofs with source pins (python3 verify/smt/run_smt_suite.py)
+bun run verify:audit         # MEMORY.md zero-drift audit (python3 scripts/check-memory-audit.py)
+bun run bench                # Tick, playout and replay benchmarks with a 0-tolerance parity gate (add -- --smoke for CI mode)
 bun run test:contracts       # Foundry Solidity unit & stateful invariant suite (forge test --root contracts)
 bun run test:proof           # Settle committed signed match with a real SP1 Groth16 proof on a local EVM
+bash scripts/verify-all.sh   # Every gate above in order, one PASS or FAIL line each
 ```
 
 Browser tests use an externally installed Playwright via `PLAYWRIGHT_MODULE`. Set `ARCADE_BROWSER_SEATS=1` when running the multiplayer test to exercise paid seat recovery and wallet actions in Chromium against local Anvil.
 
+### Verification, testing, safety audit & benchmarks
+
+Every number below was measured by `bash scripts/verify-all.sh` in a 4-vCPU Linux container (Zig 0.16.0, Lean 4.35.0, Z3 4.8.12, Forge 1.10.1, Node 24.22.2). [`verify/README.md`](verify/README.md) explains each suite and how to keep it current.
+
+| Gate | What it proves or checks | Measured result |
+| --- | --- | --- |
+| Lean 4 proofs ([`verify/lean`](verify/lean)) | Game ABI bounds, Takeaway and Lines rules, channel replay, lobby escrow | 85 theorems in 5 modules, 0 `sorry`, standard axioms only |
+| SMT proofs ([`verify/smt`](verify/smt)) | Integer casts, slice bounds, termination bounds, ledger conservation, deadline exclusivity | 30 of 30 theorems `unsat`, 26 vacuity checks `sat`, 30 source functions pinned |
+| Fail-closed checks | A flipped pin, an edited source function, a false claim and contradictory hypotheses must fail | 7 of 7 (SMT), 10 of 10 (audit) |
+| Memory and boundary audit ([`MEMORY.md`](MEMORY.md)) | Every cast, write, foreign call, signature check and escrow movement has a row and an argument | 99 scopes in 21 files, 385 operations, 0 drift |
+| Zig, Lean and wasmi differential ([`test/differential.mjs`](test/differential.mjs)) | The compiled modules, the Lean reference and the interpreter agree, reject codes included | 96,440 vectors, 0 mismatches, 57,609 also through wasmi |
+| Exhaustive Zig rules ([`test/zig`](test/zig)) | No overflow, bad cast or out-of-bounds index on any input the rules can tell apart | 125,698,048 calls; game trees of 1,705 (Takeaway) and 255,168 (Lines) playouts |
+| Hostile modules ([`test/fuzz-hostile.mjs`](test/fuzz-hostile.mjs)) | Fuel, memory, table and stack limits end in a named reason; wasmi equals V8 on generated modules | 30 limit cases, fuel threshold at 249,997 loop iterations, 1,500 modules and 4,500 calls equal |
+| Playout fuzz ([`test/fuzz.mjs`](test/fuzz.mjs)) | Random playouts, malformed inputs and mutated modules never trap or corrupt the host | 600 playouts, 2,000 probes, 200 mutated modules |
+| Node suites (`bun run test`) | Integration, runtime, channel, journal replay and prover layout | 52 pass, 0 fail, 7 skipped (they need a live Base RPC) |
+| Foundry (`forge test --root contracts`) | Lobby, publication and verifier unit, fuzz and stateful invariant tests | 87 pass, 0 fail |
+| Runtime crate (`cargo test --manifest-path runtime/Cargo.toml`) | Game ABI checks, input limits and fuel in the wasmi crate itself | 5 pass, 0 fail |
+| Benchmark parity gate ([`bench/run.mjs`](bench/run.mjs)) | Every benchmarked call returns the same bytes on wasmi and V8 | 8,891 calls, 0 mismatches, tolerance 0 |
+
+Benchmark medians from the same run (40 interleaved samples per row; `wasmi` is the shipped interpreter, `v8` the baseline):
+
+| Workload | wasmi median | wasmi p95 | wasmi IQR | v8 median |
+| --- | ---: | ---: | ---: | ---: |
+| Lines: single step | 53.45 us | 61.00 us | 6.69 us | 34.47 us |
+| Lines: 5-move playout | 351.02 us | 429.72 us | 39.94 us | 211.32 us |
+| Lines: 9-move replay to a draw | 546.11 us | 683.91 us | 46.18 us | 327.28 us |
+| Takeaway: single step | 36.22 us | 46.69 us | 5.28 us | 32.54 us |
+| Takeaway: 5-move playout | 233.48 us | 278.58 us | 33.47 us | 200.84 us |
+| Takeaway: 13-move replay | 507.64 us | 602.01 us | 81.58 us | 425.91 us |
+| First step on a fresh interpreter (Lines, cold) | 366.83 us | 4003.79 us | 190.93 us | |
+
 ### Contributor & CI Notes
 
 - See [`AGENTS.md`](AGENTS.md) for the Zig `0.16.0` byte-pin, WASM ABI invariants, and Jujutsu (`jj`) workflow.
+- CI runs four workflows: `ci.yml` (tests and build), `verify.yml` (Lean, SMT, pins, audit, exhaustive Zig, runtime crate), `fuzz.yml` (every push plus a nightly campaign with a fresh seed) and `uphill.yml` (quality metrics from [`.agents/uphill/uphill.yaml`](.agents/uphill/uphill.yaml)).
 - Contributor agent flows and scheduled maintenance workflows live in `.smithers/flows/` and `.smithers/workflows/` (orchestrated via [Smithers](https://smithers.sh)).
 - The three first-party package archives under `.packages/` pin unpublished `@tevm/effect`, `voltaire-effect`, and `@smthrs/chain` builds; normal installs use `bun.lock`.
 

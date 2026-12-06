@@ -1,0 +1,71 @@
+# .agents/uphill/uphill.yaml — Continuous metrics and hill climbing for evmts/tevm-games.
+# Scripts run from the repository root and append metric lines to $UPHILL_METRICS.
+
+verification:
+  title: Formal Verification
+  description: Lean 4 theorems and pinned SMT-LIB2 proofs about the game rules, the channel replay and the lobby ledger.
+  run: node .agents/uphill/metrics/quality.mjs verification
+  # Every Lean 4 file in verify/lean/ must be free of `sorry`, `admit`, `native_decide` and `axiom` declarations.
+  lean-no-sorry:
+    description: Never commit `sorry`, `admit`, `native_decide` or an `axiom` in verify/lean/**/*.lean; close every proof.
+    weight: 2
+  # Count of Lean 4 theorems in verify/lean/TevmGamesVerify/.
+  lean-theorems:
+    description: Add Lean 4 theorems in verify/lean/TevmGamesVerify/ for game rules, channel replay and lobby escrow.
+    better: higher
+    poor: 40
+  # Count of SMT-LIB2 theorem files in verify/smt/proofs/ (vacuity companions excluded).
+  smt-proofs:
+    description: Add SMT-LIB2 proofs in verify/smt/run_smt_suite.py for integer casts, bounds and ledger arithmetic.
+    better: higher
+    poor: 12
+  # Count of production functions whose source text is pinned in verify/smt/model_pins.json.
+  smt-source-pins:
+    description: Pin the source of every modeled production function in verify/smt/model_pins.json.
+    better: higher
+    poor: 12
+
+safety:
+  title: Memory & Boundary Audit
+  description: MEMORY.md coverage of memory writes, casts, foreign calls, signature checks and escrow movements.
+  run: node .agents/uphill/metrics/quality.mjs safety
+  # The rule files run on one static buffer. Any allocator use fails.
+  games-heap-free:
+    description: Never allocate in games/abi.zig, games/lines.zig or games/takeaway.zig; game rules use the static workspace only.
+    weight: 2
+  # `python3 scripts/check-memory-audit.py` must report zero drift.
+  audit-zero-drift:
+    description: Keep MEMORY.md in step with the code; `python3 scripts/check-memory-audit.py` must report 0 drift.
+    weight: 2
+  # Percentage of MEMORY.md registry rows that carry an [FV] proof.
+  audit-fv-coverage:
+    description: Back more MEMORY.md registry rows with an [FV] Lean or SMT proof.
+    better: higher
+    poor: 15
+  # Percentage of MEMORY.md registry rows that carry a [FUZZ] artifact.
+  audit-fuzz-coverage:
+    description: Back more MEMORY.md registry rows with a [FUZZ] differential, generated or exhaustive target.
+    better: higher
+    poor: 20
+
+testing:
+  title: Fuzzing & Benchmarks
+  description: Differential, hostile-module and exhaustive targets, and the benchmark parity gate.
+  run: node .agents/uphill/metrics/quality.mjs testing
+  # Count of fuzz targets: `test(` blocks in test/fuzz*.mjs and test/differential.mjs, and `test` blocks in test/zig/.
+  fuzz-targets:
+    description: Add fuzz, differential and exhaustive targets under test/fuzz*.mjs, test/differential.mjs and test/zig/.
+    better: higher
+    poor: 5
+  # bench/run.mjs must keep its wasmi-against-V8 parity gate with tolerance 0.
+  bench-parity-gate:
+    description: Keep the 0-tolerance wasmi-against-V8 parity gate in bench/run.mjs and its `--prove-gate` check.
+    weight: 2
+
+documentation:
+  title: Documentation
+  description: Local Markdown links resolve.
+  run: node .agents/uphill/metrics/quality.mjs documentation
+  # Every relative link in a tracked Markdown file must point at an existing path.
+  broken-links:
+    description: Keep every relative Markdown link pointing at a file that exists.

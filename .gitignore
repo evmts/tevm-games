@@ -9,6 +9,9 @@
 **/target/
 **/.zig-cache/
 **/zig-out/
+**/.lake/
+**/__pycache__/
+/.uphill/
 *.d.vibe.ts
 /channel/*.d.ts
 /network/*.d.ts

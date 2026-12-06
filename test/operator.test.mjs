@@ -55,7 +55,15 @@ test("the operator notices a terminal move, settles it once from the hub and res
   const wallets = await roleWallets(t,call,rpc)
   const {hub,deployer} = wallets
   const payout = accounts[4]
-  const receiptOf = hash => call("eth_getTransactionReceipt",[hash])
+  // Anvil can answer eth_sendTransaction before the block that holds it is readable.
+  const receiptOf = async hash => {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const receipt = await call("eth_getTransactionReceipt",[hash])
+      if (receipt) return receipt
+      await new Promise(done => setTimeout(done, 25))
+    }
+    throw new Error("No receipt for " + hash)
+  }
   const keccak = bytes => chain.runPromise(AbiCodec.use(codec=>codec.keccak256(bytes)))
   const lobbyRead = (functionName,args=[]) => chain.runPromise(readContract({address:config.lobby,abi,functionName,args}))
   const gameCode = async runtime => {

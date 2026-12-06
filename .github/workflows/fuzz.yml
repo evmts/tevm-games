@@ -1,0 +1,88 @@
+name: Fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Nightly campaign at 03:00 UTC with a fresh seed and larger corpora.
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Seed for every generator (default: the run number)'
+        required: false
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    name: WASM playout, hostile-module & differential fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Pull requests and pushes use the committed seed. The nightly run uses its run number.
+      FUZZ_SEED: ${{ inputs.seed || (github.event_name == 'schedule' && github.run_number) || '20260405' }}
+      FUZZ_PLAYOUTS: ${{ github.event_name == 'schedule' && '3000' || '300' }}
+      FUZZ_PROBES: ${{ github.event_name == 'schedule' && '20000' || '2000' }}
+      FUZZ_MODULES: ${{ github.event_name == 'schedule' && '15000' || '1500' }}
+      FUZZ_FUEL_SAMPLES: ${{ github.event_name == 'schedule' && '512' || '64' }}
+      DIFF_PLAYOUTS: ${{ github.event_name == 'schedule' && '2000' || '400' }}
+      DIFF_RANDOM: ${{ github.event_name == 'schedule' && '40000' || '6000' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Playouts, malformed inputs and hostile modules
+        run: bun run test:fuzz
+
+      - name: Install elan and the pinned Lean 4 toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the Lean reference oracle
+        working-directory: verify/lean
+        run: lake build tevm-games-lean-ref
+
+      - name: Zig <-> Lean <-> wasmi differential
+        run: bun run test:differential
+
+      - name: Benchmark parity gate and its proof
+        run: |
+          node bench/run.mjs --smoke
+          node bench/run.mjs --prove-gate
+
+  contracts:
+    name: Foundry invariant campaign
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FOUNDRY_INVARIANT_RUNS: ${{ github.event_name == 'schedule' && '512' || '64' }}
+      FOUNDRY_FUZZ_RUNS: ${{ github.event_name == 'schedule' && '4096' || '256' }}
+      FOUNDRY_FUZZ_SEED: ${{ inputs.seed || (github.event_name == 'schedule' && github.run_number) || '20260405' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Unit, fuzz and stateful invariant tests
+        run: forge test --root contracts

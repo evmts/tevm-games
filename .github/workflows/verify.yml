@@ -1,0 +1,134 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  smt:
+    name: SMT-LIB2 proofs & source pins (Z3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+
+      # Fails when a pinned production function changed or a committed proof file is stale.
+      - name: Check source pins and proof files
+        run: python3 verify/smt/run_smt_suite.py --check
+
+      - name: Solve every theorem and vacuity query
+        run: python3 verify/smt/run_smt_suite.py
+
+      # The suite must fail on a flipped pin, an edited source and a false claim.
+      - name: Prove the suite fails closed
+        run: python3 verify/smt/run_smt_suite.py --self-test
+
+      - name: The working tree is unchanged
+        run: git diff --exit-code -- verify/smt
+
+  lean:
+    name: Lean 4 proofs, axiom audit & Zig differential
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install elan and the pinned Lean 4 toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache the Lean build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan/toolchains
+            verify/lean/.lake
+          key: ${{ runner.os }}-lean-${{ hashFiles('verify/lean/lean-toolchain', 'verify/lean/lakefile.toml', 'verify/lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lean-
+
+      # `TevmGamesVerify.Audit` fails the build on `sorryAx` or any non-standard axiom.
+      - name: Build proofs and the reference oracle
+        working-directory: verify/lean
+        run: |
+          lake build 2>&1 | tee /tmp/lake.log
+          ! grep -E '^(warning|error)' /tmp/lake.log
+
+      - name: No sorry, admit, native_decide or axiom in the sources
+        run: "! grep -rnE '\\b(sorry|admit|native_decide)\\b|^\\s*axiom\\s' verify/lean --include='*.lean' --exclude=Audit.lean"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The compiled Zig modules, the Lean reference and wasmi must agree on every vector.
+      - name: Zig <-> Lean differential fuzz
+        run: node --test test/differential.mjs
+
+  zig:
+    name: Zig exhaustive rules (safety checks on)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: '0.16.0'
+
+      - name: Takeaway, every state, seat and move
+        run: zig test --dep rules -Mroot=test/zig/takeaway_exhaustive.zig -Mrules=games/takeaway.zig
+
+      - name: Lines, every board, seat and move
+        run: zig test --dep rules -Mroot=test/zig/lines_exhaustive.zig -Mrules=games/lines.zig
+
+      - name: Settlement guest crypto shim
+        run: zig test prover/guest/crypto.zig
+
+  runtime:
+    name: wasmi runtime crate tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Game ABI, limits and fuel tests
+        run: cargo test --locked --manifest-path runtime/Cargo.toml
+
+  audit:
+    name: Memory & boundary audit (MEMORY.md)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Zero-drift audit
+        run: python3 scripts/check-memory-audit.py --stats
+
+      - name: Prove the audit fails on drift
+        run: python3 scripts/check-memory-audit.py --self-test

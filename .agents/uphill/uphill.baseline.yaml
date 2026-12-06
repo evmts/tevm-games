@@ -1,0 +1,26 @@
+# Each measurement's `baseline`, the size, count, or check `uphill --update` accepted, and its
+# `target`. Edit a target here, and each run reports what changed since the baseline.
+
+verification:
+  lean-no-sorry:
+    "*": { baseline: pass }
+  lean-theorems: { baseline: 85, target: 80 }
+  smt-proofs: { baseline: 30, target: 30 }
+  smt-source-pins: { baseline: 30, target: 30 }
+
+safety:
+  games-heap-free:
+    "*": { baseline: pass }
+  audit-zero-drift:
+    "*": { baseline: pass }
+  audit-fv-coverage: { baseline: 32, target: 40 }
+  audit-fuzz-coverage: { baseline: 43, target: 50 }
+
+testing:
+  fuzz-targets: { baseline: 16, target: 15 }
+  bench-parity-gate:
+    "*": { baseline: pass }
+
+documentation:
+  broken-links:
+    "*": { baseline: pass }

@@ -25,7 +25,16 @@ Maintainer and autonomous agent guide for Base Arcade (`tevm-games`).
 ## Foundry Contracts & Stateful Invariants (`contracts/`)
 
 - Base contracts (`contracts/src/`) govern game publication (`WasmGame`), paid lobbies, seat escrow/refunds, hub settlement, and ZK settlement verification (`GameLobby`, `GatewaySettlementVerifier`).
-- [`contracts/test/GameLobbyInvariant.t.sol`](contracts/test/GameLobbyInvariant.t.sol) runs Foundry stateful invariant fuzzing alongside unit suites (`GameLobby.t.sol`, `WasmGame.t.sol`, `GatewaySettlementVerifier.t.sol`) — 89 tests total.
+- [`contracts/test/GameLobbyInvariant.t.sol`](contracts/test/GameLobbyInvariant.t.sol) runs Foundry stateful invariant fuzzing alongside unit suites (`GameLobby.t.sol`, `WasmGame.t.sol`, `GatewaySettlementVerifier.t.sol`) — 87 tests total.
+
+## Formal Verification, Pins & the Memory Audit
+
+- **Lean 4.35.0** ([`verify/lean`](verify/lean)): `TevmGamesSpec` is the executable model of `games/abi.zig`, `games/takeaway.zig`, `games/lines.zig`, `channel/Channel.vibe`, `channel/Journal.vibe` and the `GameLobby` ledger. `TevmGamesVerify` holds the theorems. Never commit `sorry`, `admit`, `native_decide` or an `axiom`: `TevmGamesVerify/Audit.lean` fails the build on any axiom outside Lean's standard three.
+- **SMT** ([`verify/smt/run_smt_suite.py`](verify/smt/run_smt_suite.py)): theorems live in the Python generator, which writes `verify/smt/proofs/*.smt2`. Never edit a `.smt2` file by hand.
+- **Source pins** ([`verify/smt/model_pins.json`](verify/smt/model_pins.json)): editing a pinned function in `games/`, `runtime/`, `channel/`, `contracts/src/` or `scripts/compile-games.mjs` fails `--check`. Re-read the SMT theorems and Lean definitions the failure names, fix the models, then run `python3 verify/smt/run_smt_suite.py --update-pins`. Never update a pin without that review.
+- **Memory audit** ([`MEMORY.md`](MEMORY.md)): adding a cast, a slice, a write, an `unsafe` block, an external call or a storage assignment to an audited function changes its operation count and fails [`scripts/check-memory-audit.py`](scripts/check-memory-audit.py). Update the row's `Ops` cell, its argument and its evidence. `--scaffold` prints rows for new scopes.
+- **Differential oracle**: `test/differential.mjs` needs `verify/lean/.lake/build/bin/tevm-games-lean-ref`. A change to game rules must keep the Zig module, the Lean model and wasmi equal on every vector.
+- **Uphill** ([`.agents/uphill/rules.md`](.agents/uphill/rules.md)): `npx uphill` scores the metrics in `.agents/uphill/uphill.yaml` against `.agents/uphill/uphill.baseline.yaml`.
 
 ## Verification, Fuzzing & Benchmark Commands
 
@@ -41,15 +50,34 @@ bun run build
 # Node integration, WASM runtime, and prover test suites
 bun run test
 
-# Randomized adversarial WASM & game state-transition fuzzing (600+ playouts, 2,000+ malformed probes)
+# Playout, malformed-input and hostile-module fuzzing (fuel, memory and table limits; wasmi against V8)
 bun run test:fuzz
 
-# Reproducible WASM arcade tick/playout & state encoding benchmarks (p50/p95/p99, ops/sec)
+# Lean 4 proofs, axiom audit and the reference oracle, then the Zig <-> Lean <-> wasmi differential
+bun run verify:lean
+bun run test:differential
+
+# Z3 proofs, source pins, and proof that the suite fails closed
+bun run verify:smt
+python3 verify/smt/run_smt_suite.py --check
+python3 verify/smt/run_smt_suite.py --self-test
+
+# MEMORY.md zero-drift audit
+bun run verify:audit
+
+# Every state, seat and move of both games, natively with Zig 0.16.0 safety checks on
+bun run test:zig
+
+# Tick, playout and replay benchmarks (median/p95/p99/IQR, wasmi and V8 interleaved, 0-tolerance parity gate)
 bun run bench
 bun run bench -- --smoke
+bun run bench -- --prove-gate
 
-# Foundry unit + stateful invariant test suite (89/89 tests)
+# Foundry unit + stateful invariant test suite (87/87 tests)
 forge test --root contracts
+
+# All of the above in order
+bash scripts/verify-all.sh
 ```
 
 - Changes to the visual stage must also pass the Chromium offline test.

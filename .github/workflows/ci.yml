@@ -37,8 +37,11 @@ jobs:
       - name: Run WASM fuzz suite
         run: bun run test:fuzz
 
-      - name: Run WASM benchmark smoke
+      - name: Run WASM benchmark smoke with its parity gate
         run: bun run bench -- --smoke
+
+      - name: Prove the benchmark parity gate fails on a wrong byte
+        run: bun run bench -- --prove-gate
 
       - name: Build web app
         run: bun run build

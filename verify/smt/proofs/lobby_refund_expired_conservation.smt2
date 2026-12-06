@@ -1,0 +1,26 @@
+; lobby_refund_expired_conservation (theorem)
+; `refundExpired` on an active game: `escrowed -= feePerSeat * 2` and both seat credits cannot revert, and the balance still equals escrow plus credits.
+; Sources: contracts/src/GameLobby.sol::refundExpired, contracts/src/GameLobby.sol::_credit
+; Lean: TevmGames.Lobby.refundExpired_inv, refundExpired_live
+; Expected: unsat
+(set-logic QF_LIA)
+(declare-const balance Int)
+(declare-const escrowed Int)
+(declare-const total Int)
+(declare-const fee Int)
+(declare-const other Int)
+(declare-const credit0 Int)
+(declare-const credit1 Int)
+(assert (and (<= 0 balance) (< balance 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (and (<= 0 escrowed) (< escrowed 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (and (<= 0 total) (< total 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (and (<= 0 fee) (< fee 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (and (<= 0 other) (< other 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (and (<= 0 credit0) (< credit0 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (and (<= 0 credit1) (< credit1 115792089237316195423570985008687907853269984665640564039457584007913129639936)))
+(assert (= balance (+ escrowed total)))
+(assert (= escrowed (+ other fee fee)))
+(assert (<= credit0 total))
+(assert (<= credit1 total))
+(assert (not (and (< (* 2 fee) 115792089237316195423570985008687907853269984665640564039457584007913129639936) (>= escrowed (* 2 fee)) (< (+ credit0 fee) 115792089237316195423570985008687907853269984665640564039457584007913129639936) (< (+ credit1 fee) 115792089237316195423570985008687907853269984665640564039457584007913129639936) (< (+ total fee fee) 115792089237316195423570985008687907853269984665640564039457584007913129639936) (= balance (+ (- escrowed (* 2 fee)) (+ (+ total fee) fee))))))
+(check-sat)
