@@ -5,7 +5,7 @@ Maintainer and autonomous agent guide for Base Arcade (`tevm-games`).
 ## VCS & Dependency Policy
 
 - Use **Jujutsu (`jj`)** for version control (`jj status`, `jj diff`, `jj describe`, `jj git fetch`, `jj git push`). Never invoke raw `git` commands directly.
-- This repository is independent of Smithers. Adding another third-party dependency requires Will's approval.
+- Tevm Games is an application-layer Tevm Ethereum stack repo (`@tevm/voltaire`, `voltaire-effect`, `@tevm/effect`, native `ZEVM` fork simulation). Adding another third-party dependency requires Will's approval.
 
 ## Critical Byte-Pin: Zig 0.16.0 & `generated/games.json`
 
@@ -19,7 +19,8 @@ Maintainer and autonomous agent guide for Base Arcade (`tevm-games`).
 - **Deterministic WASM Rules (`games/`)**: Pure freestanding `wasm32` modules with fixed 2-page (128 KiB) memory, zero imports, and the 5-function ABI (`game_abi`, `game_buffer`, `game_initial`, `game_step`, `game_result`).
 - **Pinned `wasmi` Runtime (`runtime/`)**: [`runtime/wasmi.wasm`](runtime/wasmi.wasm) + [`runtime/host.mjs`](runtime/host.mjs) execute every game call inside a fresh, fuel-limited `wasmi` instance. Browser, Cloudflare Worker (`worker/`), Node agent (`agent/`), and SP1 ZK guest (`prover/`) all execute identical semantics.
 - **Visual Board (`renderer/`)**: Zig + raylib board consuming replayed state at arbitrary frame rate; the signed event log alone determines outcomes.
-- **Application & Protocol Stack**: VibeLang + Effect UI shell (`src/`), channel replay protocol (`channel/Rules.vibe`), Base network integration (`network/` via `@tevm/effect` and `voltaire-effect`), and durable Smithers flows (`.smithers/flows/`).
+- **Application & Protocol Stack**: VibeLang + Effect UI shell (`src/`), channel replay protocol (`channel/Rules.vibe`), Base network integration (`network/` via `@tevm/effect` and `voltaire-effect`), native Apple-silicon ZEVM fork simulation (`native/`), and contributor/CI durable flows under `.smithers/` ([Smithers](https://smithers.sh)).
+- **Documentation Surfaces**: Keep [`README.md`](README.md), [`docs/arcade.md`](docs/arcade.md), [`docs/utilities.md`](docs/utilities.md), [`docs/command-k.md`](docs/command-k.md), [`docs/integrity.md`](docs/integrity.md), and [`native/README.md`](native/README.md) in sync with code and verified links.
 
 ## Foundry Contracts & Stateful Invariants (`contracts/`)
 
