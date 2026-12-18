@@ -17,3 +17,28 @@
 .ac-result dt,.ac-fields label,.ac-chat label{font-weight:600}.ac-result dd,.ac-turns p,.ac-chat pre{overflow-wrap:anywhere;white-space:pre-wrap}.ac-error{color:var(--danger,CanvasText);font-weight:600}
 .ac-chat article{display:grid;gap:.35rem;padding-block:.6rem;border-bottom:1px solid var(--line,#8885)}.ac-link{text-decoration:underline}.ac-attach{max-height:8rem;overflow:auto}
 @media(max-width:600px){#arcade-commands{width:calc(100vw - 1rem);max-height:86dvh}.ac-panel{padding:.8rem}.ac-trigger{bottom:max(.65rem,env(safe-area-inset-bottom));right:.65rem}.ac-trigger kbd{display:none}.ac-options button{min-height:44px}}
+
+/* The dialog can be narrower than the command names or agent identifiers. */
+.ac-panel,.ac-body,.ac-chat,.ac-fields,.ac-turns{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.ac-head,.ac-tabs,.ac-agent{flex-wrap:wrap}
+.ac-panel :is(input,textarea,select,button){max-width:100%;min-width:0}
+.ac-options{overscroll-behavior:contain;scroll-padding-block:.4rem}
+.ac-options button{box-sizing:border-box;scroll-margin-block:.2rem}
+.ac-options small{text-align:end}
+.ac-options button[aria-selected=true]{box-shadow:inset 3px 0 currentColor}
+.ac-options button:focus-visible{outline-offset:-3px}
+.ac-panel button:disabled{opacity:.6;cursor:default}
+@media(hover:hover){
+  .ac-panel button:enabled:hover,.ac-trigger:hover{background-color:color-mix(in srgb,currentColor 8%,var(--panel,Canvas))}
+}
+@media(prefers-reduced-motion:no-preference){
+  .ac-panel button,.ac-trigger{transition:background-color 120ms ease}
+  #arcade-commands[open]{animation:ac-open 140ms ease-out}
+  @keyframes ac-open{from{opacity:0;transform:translateY(5px)}}
+}
+@media(max-width:600px){
+  .ac-tabs button{flex:1 1 auto}
+  .ac-head button,.ac-tabs button,.ac-trigger{min-height:44px}
+  .ac-options button{display:grid;gap:.15rem}
+  .ac-options small{text-align:start}
+}
