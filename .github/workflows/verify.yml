@@ -76,7 +76,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "26.15.1"
 
       # The compiled Zig modules, the Lean reference and wasmi must agree on every vector.
       - name: Zig <-> Lean differential fuzz
