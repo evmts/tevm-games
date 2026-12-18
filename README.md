@@ -107,7 +107,7 @@ Benchmark medians from the same run (40 interleaved samples per row; `wasmi` is 
 - See [`AGENTS.md`](AGENTS.md) for the Zig `0.16.0` byte-pin, WASM ABI invariants, and Jujutsu (`jj`) workflow.
 - CI runs four workflows: `ci.yml` (tests and build), `verify.yml` (Lean, SMT, pins, audit, exhaustive Zig, runtime crate), `fuzz.yml` (every push plus a nightly campaign with a fresh seed) and `uphill.yml` (quality metrics from [`.agents/uphill/uphill.yaml`](.agents/uphill/uphill.yaml)).
 - Contributor agent flows and scheduled maintenance workflows live in `.smithers/flows/` and `.smithers/workflows/` (orchestrated via [Smithers](https://smithers.sh)).
-- The three first-party package archives under `.packages/` pin unpublished `@tevm/effect`, `voltaire-effect`, and `@smthrs/chain` builds; normal installs use `bun.lock`.
+- Normal installs use `bun.lock` and the published `@tevm/effect@2.0.1`. The local archives in `.packages/` still supply `voltaire-effect` and `@smthrs/chain`.
 
 ## License
 

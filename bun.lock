@@ -16,7 +16,7 @@
         "@smthrs/flow": "1.0.0-rc.28",
         "@smthrs/plan": "1.0.0-rc.28",
         "@smthrs/platform-node": "1.0.0-rc.28",
-        "@tevm/effect": "file:./.packages/tevm-effect-0.1.0.tgz",
+        "@tevm/effect": "2.0.1",
         "@tevm/voltaire": "0.7.0",
         "effect": "4.2.1",
         "vibelang-runtime": "0.0.16",
@@ -286,7 +286,7 @@
 
     "@noble/hashes": ["@noble/hashes@2.4.0", "", {}, "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="],
 
-    "@noble/post-quantum": ["@noble/post-quantum@0.7.1", "", { "dependencies": { "@noble/ciphers": "2.4.0", "@noble/curves": "2.4.0", "@noble/hashes": "2.4.0" } }, "sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q=="],
+    "@noble/post-quantum": ["@noble/post-quantum@0.8.0", "", { "dependencies": { "@noble/curves": "2.5.0", "@noble/hashes": "2.5.0" } }, "sha512-9ce7fJde2iItyW7zUS4GH3d3xhOshmLs9+a7Lv1nKyNELuLs0ylq9+wT6ASuERGjac0wH0MqaNlMcCAJRDYAtw=="],
 
     "@opentelemetry/api": ["@opentelemetry/api@1.10.0", "", {}, "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="],
 
@@ -422,7 +422,7 @@
 
     "@smthrs/time-travel": ["@smthrs/time-travel@1.0.0-rc.28", "", { "dependencies": { "@smthrs/database": "1.0.0-rc.28", "@smthrs/engine-store": "1.0.0-rc.28", "@smthrs/jj": "1.0.0-rc.28", "@smthrs/journal": "1.0.0-rc.28", "@smthrs/run-store": "1.0.0-rc.28", "@smthrs/step-cache": "1.0.0-rc.28" }, "peerDependencies": { "effect": "^4.1.1" } }, "sha512-+5YCWHzsLBSQEaC/lh0A+ynPvCv2fKN4MjnSDAplEk9RGbhZ/HQyGTQd76qnCz6tmCF0zSz/btjQPyV+FSABAQ=="],
 
-    "@tevm/effect": ["@tevm/effect@./.packages/tevm-effect-0.1.0.tgz", { "dependencies": { "effect": "4.1.1", "vibelang-runtime": "0.0.13" }, "peerDependencies": { "@effect/platform-node": "4.1.1", "@evmts/zevm": ">=0.0.0", "@tevm/voltaire": ">=0.4.0" }, "optionalPeers": ["@effect/platform-node", "@evmts/zevm", "@tevm/voltaire"] }, "sha512-Omm+43RkJg9W+a2bStHJ4bWM8Gh3ISyLhF2iq9jIJUSiOu5DZwZef9Ibt8/YiAX8wfFojIXkugA4CBZDt2vRYg=="],
+    "@tevm/effect": ["@tevm/effect@2.0.1", "", { "dependencies": { "@noble/post-quantum": "^0.8.0", "effect": "4.2.1", "vibelang-runtime": "0.0.16" }, "peerDependencies": { "@effect/platform-node": "4.1.1 || ^4.2.1", "@evmts/zevm": ">=0.1.0", "@tevm/voltaire": ">=0.4.0" }, "optionalPeers": ["@effect/platform-node", "@evmts/zevm", "@tevm/voltaire"] }, "sha512-twR1vmYC9S+JdLejuNi0wokPJ2a6/iJ4KqMl8NbCPEdcis9cTHUSNHcfascSjlxp5a9xhRF3eApBzVRmrOPoqQ=="],
 
     "@tevm/voltaire": ["@tevm/voltaire@0.7.0", "", { "dependencies": { "@adraffy/ens-normalize": "^1.11.1", "@noble/ciphers": "^2.4.0", "@noble/curves": "^2.4.0", "@noble/hashes": "^2.4.0", "@noble/post-quantum": "^0.7.1", "@scure/bip32": "^2.4.0", "@scure/bip39": "^2.4.0" }, "optionalDependencies": { "@tevm/voltaire-darwin-arm64": "0.7.0", "@tevm/voltaire-darwin-x64": "0.7.0", "@tevm/voltaire-linux-arm64": "0.7.0", "@tevm/voltaire-linux-x64": "0.7.0", "@tevm/voltaire-win32-x64": "0.7.0" }, "peerDependencies": { "abitype": "^1.1.1", "ffi-napi": "^4.0.3", "ref-napi": "^3.0.3" }, "optionalPeers": ["abitype", "ffi-napi", "ref-napi"] }, "sha512-bkImAYhIzZOy+3msXaibNlvTupwEkeW4FyWh/yuCEZsReDta+FqkBJzOELp1Nl/tTUMwh7pwv+9L4U8MK1XiVg=="],
 
@@ -814,6 +814,10 @@
 
     "@alchemy.run/cloudflare-runtime/magic-string": ["magic-string@0.30.21", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.5" } }, "sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ=="],
 
+    "@noble/post-quantum/@noble/curves": ["@noble/curves@2.5.0", "", { "dependencies": { "@noble/hashes": "2.5.0" } }, "sha512-5PmvPl+TYtKIANX9oGbLxmwjRI2LDwO4jtu5KdHZxm+jVKpRcs8BGlBj3kZjIPkYnVMyEzEzdSXHtsuhcMuidQ=="],
+
+    "@noble/post-quantum/@noble/hashes": ["@noble/hashes@2.5.0", "", {}, "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="],
+
     "@opentelemetry/core/@opentelemetry/api": ["@opentelemetry/api@1.9.1", "", {}, "sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q=="],
 
     "@opentelemetry/resources/@opentelemetry/api": ["@opentelemetry/api@1.9.1", "", {}, "sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q=="],
@@ -833,6 +837,8 @@
     "@smthrs/platform-node/ws": ["ws@8.22.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg=="],
 
     "@smthrs/registry/yaml": ["yaml@2.9.0", "", { "bin": { "yaml": "bin.mjs" } }, "sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA=="],
+
+    "@tevm/voltaire/@noble/post-quantum": ["@noble/post-quantum@0.7.1", "", { "dependencies": { "@noble/ciphers": "2.4.0", "@noble/curves": "2.4.0", "@noble/hashes": "2.4.0" } }, "sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q=="],
 
     "cliui/string-width": ["string-width@7.2.0", "", { "dependencies": { "emoji-regex": "^10.3.0", "get-east-asian-width": "^1.0.0", "strip-ansi": "^7.1.0" } }, "sha512-tsaTIkKW9b4N+AEj+SVA+WhJzV7/zMhcSu78mLKWSk7cXMOSHsBKFWUs0fWwq8QyK3MgJBQRX6Gbi4kYbdvGkQ=="],
 
