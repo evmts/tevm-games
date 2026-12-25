@@ -57,6 +57,9 @@ const listFromStorage = (raw:string|null): unknown[] => {
   catch { return [] }
 }
 const PRACTICE_KEY = "arcade.practice.v1"
+/** The computer's seat is saved only when it has one, so records of ordinary practice keep their shape. */
+const practiceRecord = (game: GameKind, moves: Table["local"], computer: Seat | null): string =>
+  JSON.stringify(computer === null ? { game, moves } : { game, moves, computer })
 const THEMES: ReadonlyArray<Theme> = ["system", "light", "dark"]
 
 interface Confirm {
@@ -74,6 +77,8 @@ interface Table {
   readonly game: GameKind
   /** `null` for a practice table. */
   readonly grant: SeatGrant | null
+  /** Practice: the seat the computer plays, or `null` when the player moves for both. */
+  readonly computer: Seat | null
   phase: TableView["phase"]
   /** Practice: the current state. Live: the replay of every confirmed event. */
   head: Hex | null
@@ -171,10 +176,12 @@ export class ArcadeStore {
   private table: Table | null = null
   private endpoint: EndpointView = { phase: "idle", url: null, copied: false, error: null }
 
-  constructor(
-    private readonly port: ArcadePort,
-    private readonly platform: Platform
-  ) {
+  private readonly port: ArcadePort
+  private readonly platform: Platform
+
+  constructor(port: ArcadePort, platform: Platform) {
+    this.port = port
+    this.platform = platform
     this.catalog = GAME_KINDS.map((game) => ({
       game,
       name: GAME_COPY[game].name,
@@ -219,7 +226,7 @@ export class ArcadeStore {
           if (!GAME_KINDS.includes(record.game) || !Array.isArray(record.moves) || record.moves.length > 13) {
             throw new Error("Invalid practice record")
           }
-          this.startPractice(record.game, record.moves)
+          this.startPractice(record.game, record.moves, record.computer === 0 || record.computer === 1 ? record.computer : null)
         } catch {
           this.notice = "Saved practice could not be opened."
         }
@@ -321,8 +328,11 @@ export class ArcadeStore {
       case "start-practice":
         if (intent.game !== null) this.startPractice(intent.game)
         break
+      case "play-computer":
+        if (intent.game !== null) this.startPractice(intent.game, [], 1)
+        break
       case "restart-practice":
-        if (this.table !== null && this.table.grant === null) this.startPractice(this.table.game)
+        if (this.table !== null && this.table.grant === null) this.startPractice(this.table.game, [], this.table.computer)
         break
       case "play-move":
         if (intent.move !== null) void this.playMove(intent.move)
@@ -542,7 +552,7 @@ export class ArcadeStore {
     this.commit()
   }
 
-  private newTable(game: GameKind, grant: SeatGrant | null): Table {
+  private newTable(game: GameKind, grant: SeatGrant | null, computer: Seat | null = null): Table {
     this.closeTable()
     if (grant !== null) {
       this.platform.writeStorage(SEAT_KEY, JSON.stringify(grant))
@@ -555,6 +565,7 @@ export class ArcadeStore {
       agentConfig: null,
       game,
       grant,
+      computer,
       phase: "loading",
       head: null,
       total: 0,
@@ -592,12 +603,17 @@ export class ArcadeStore {
     this.commit()
   }
 
-  async startPractice(game: GameKind, moves: Table["local"] = []): Promise<void> {
+  /** `computer` is the seat the computer plays. The player moves for every other seat. */
+  async startPractice(game: GameKind, moves: Table["local"] = [], computer: Seat | null = null): Promise<void> {
     if (this.liveInProgress()) {
       this.notice = "Leave your live table before starting practice."
       return
     }
-    const table = this.newTable(game, null)
+    if (computer !== null && this.port.engine.choose === undefined) {
+      this.notice = "This arcade has no computer player."
+      return
+    }
+    const table = this.newTable(game, null, computer)
     this.route = "play"
     await (async () => {
       try {
@@ -620,12 +636,14 @@ export class ArcadeStore {
         table.result = result
         table.total = decoded.remaining
         table.phase = result === 0 ? "playing" : "finished"
-        this.platform.writeStorage(PRACTICE_KEY, JSON.stringify({ game, moves }))
+        this.platform.writeStorage(PRACTICE_KEY, practiceRecord(game, moves, computer))
         this.commit()
       } catch (error) {
         this.failTable(table, messageOf(error))
       }
     })()
+    // A saved table can end where the computer is to move.
+    await this.answer(table)
   }
 
   private openLive(grant: SeatGrant): void {
@@ -701,8 +719,38 @@ export class ArcadeStore {
     if (decoded === null) return
     const seat = decoded.turn
     const grant = table.grant
-    if (grant !== null && grant.seat !== seat) return
-    const moveData = byteHex(move)
+    if (grant !== null ? grant.seat !== seat : table.computer === seat) return
+    await this.advance(table, base, seat, byteHex(move))
+    await this.answer(table)
+  }
+
+  /** Plays the computer's seat while it is to move. Its move passes the same rules check as the player's. */
+  private async answer(table: Table): Promise<void> {
+    while (this.table === table && table.computer !== null && table.phase === "playing" && !table.busy) {
+      const base = table.head
+      if (base === null || decode(table.game, base)?.turn !== table.computer) return
+      table.busy = true
+      this.commit()
+      let move: { seat: Seat; moveData: Hex } | null = null
+      try {
+        move = (await this.port.engine.choose?.(table.game, base)) ?? null
+        if (move?.seat !== table.computer) throw new Error("It answered for another seat.")
+      } catch (error) {
+        move = null
+        table.error = `The computer could not move: ${messageOf(error)}`
+      }
+      table.busy = false
+      // The player left or restarted while the computer was thinking.
+      if (this.table !== table) return
+      if (move === null) return this.commit()
+      await this.advance(table, base, move.seat, move.moveData)
+      if (table.head === base) return
+    }
+  }
+
+  /** Applies one move at the open table: at once in practice, through the relay in a live match. */
+  private async advance(table: Table, base: Hex, seat: Seat, moveData: Hex): Promise<void> {
+    const grant = table.grant
     table.busy = true
     table.error = null
     this.commit()
@@ -722,7 +770,7 @@ export class ArcadeStore {
         if (this.table !== table) return
         table.head = outcome.state
         table.local.push({ seat, moveData })
-        this.platform.writeStorage(PRACTICE_KEY, JSON.stringify({ game: table.game, moves: table.local }))
+        this.platform.writeStorage(PRACTICE_KEY, practiceRecord(table.game, table.local, table.computer))
         table.result = result
         if (result !== 0) table.phase = "finished"
         return
@@ -793,7 +841,8 @@ export class ArcadeStore {
   private buildTable(table: Table): TableView {
     const shown = table.pending?.state ?? table.head
     const decoded = shown === null ? null : decode(table.game, shown)
-    const seat = table.grant?.seat ?? null
+    // Against the computer the player holds one seat, as in a live match.
+    const seat = table.grant?.seat ?? (table.computer === null ? null : table.computer === 0 ? 1 : 0)
     const turn = decoded !== null && table.phase === "playing" ? decoded.turn : null
     const canMove =
       turn !== null && !table.busy && table.pending === null && (seat === null || seat === turn)
@@ -825,7 +874,8 @@ export class ArcadeStore {
       mode: table.grant === null ? "practice" : "live",
       game: table.game,
       gameName: GAME_COPY[table.game].name,
-      seat,
+      seat: table.grant?.seat ?? null,
+      computer: table.computer,
       phase: table.phase,
       status: this.statusOf(table, turn, seat),
       cells: decoded?.cells ?? [],
@@ -849,11 +899,13 @@ export class ArcadeStore {
       case "finished": {
         if (table.result === 3) return "Draw."
         const winner = table.result - 1
+        if (winner === table.computer) return "The computer wins."
         return seat !== null && winner === seat ? "You win." : `Seat ${winner} wins.`
       }
       case "playing":
         if (table.pending !== null) return "Your move is pending confirmation."
         if (seat === null) return `Seat ${turn} to move.`
+        if (turn === table.computer) return table.busy ? "The computer is choosing a move." : "The computer is to move."
         return turn === seat ? `Your move. You hold seat ${seat}.` : `Seat ${turn} to move.`
     }
   }

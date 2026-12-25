@@ -117,7 +117,7 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
     if(mainGames()) arcade().dispatch({...SYNC,kind:"navigate",route:"create"})
     return navigate(item.label,gameRoute("#/games/create"))
   }
-  if(id==="game.practice" && !mainGames()) return navigate("Play "+args.game,gameRoute("#/games/"+args.game))
+  if(id==="game.practice" && !mainGames()) return navigate("Play "+args.game,gameRoute("#/games/"+args.game+(args.opponent==="computer"?"/computer":"")))
   if(id==="game.lobbies" && !mainGames()) {
     const {networkPorts}=await import("../network.ts")
     return state("Open lobbies",await networkPorts().lobbies.list())
@@ -135,7 +135,8 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
     if(snapshot()?.mode==="live") throw new Error("Leave the live table first.")
     const game=id==="game.practice"?args.game:snapshot()?.game
     if(game!=="lines" && game!=="takeaway") throw new Error("Open a local practice table first.")
-    await store.startPractice(game)
+    const computer=id==="game.practice"?args.opponent==="computer":snapshot()?.computer!==null
+    await store.startPractice(game,[],computer?1:null)
     const table=snapshot()
     if(!table || table.error) throw new Error(table?.error??"Practice did not start.")
     return state("Practice "+table.gameName,table)

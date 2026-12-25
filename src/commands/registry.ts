@@ -23,6 +23,7 @@ const field = (key:string,label:string,placeholder="",initial="",options:readonl
   key,label,placeholder,initial,hint:"",kind:options.length ? "choice":"text",options:options.map(value=>({value,label:value}))
 })
 const game=field("game","Game","","lines",["lines","takeaway"])
+const opponent=field("opponent","Opponent","","self",["self","computer"])
 const lobby=field("lobby","Table ID","0x…")
 const proof=field("proof","Settlement","","trust",["trust","zk"])
 const items:ArcadeCommand[]=utilities.map(u=>({
@@ -45,7 +46,7 @@ add("explorer.replay","Replay a transaction","Execute a Base transaction locally
 add("game.catalog","Game catalog","List built-in and published games.","Games","read",true)
 add("game.create","Create a game","Open the Zig game authoring and MCP setup.","Games","navigate",true)
 add("game.authored","Open authored game","Open a game by its WASM content hash.","Games","navigate",true,[field("id","Game module hash","0x…")])
-add("game.practice","Play local practice","Start a game on this device.","Games","action",true,[game])
+add("game.practice","Play local practice","Start a game on this device. Move for both seats or play the computer.","Games","action",true,[game,opponent])
 add("game.table","Current table","Read the board, moves and available turns.","Games","read",true)
 add("game.move","Play a move","Enter a legal move from the current table.","Games","action",true,[field("move","Move byte","0–8 for Lines, 1–3 for Takeaway")])
 add("game.restart","Restart practice","Start over at this local table.","Games","review",true)

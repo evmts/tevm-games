@@ -25,6 +25,7 @@ export type IntentKind =
   | "retry-charge"
   | "cancel-charge"
   | "start-practice"
+  | "play-computer"
   | "restart-practice"
   | "play-move"
   | "leave-table"
@@ -40,6 +41,7 @@ export type IntentKind =
  *   request-create  game
  *   request-join    lobbyId
  *   start-practice  game
+ *   play-computer   game (practice in which the computer holds seat 1)
  *   play-move       move (the single moveData byte, 0..255)
  */
 export interface Intent {
@@ -102,6 +104,8 @@ export interface TableView {
   readonly gameName: string
   /** The local player's seat in a live match. `null` in practice. */
   readonly seat: number | null
+  /** The seat the computer plays in practice. `null` when the player moves for both seats, and in a live match. */
+  readonly computer: number | null
   readonly phase: "loading" | "waiting" | "playing" | "finished" | "failed"
   readonly status: string
   readonly cells: ReadonlyArray<number>
