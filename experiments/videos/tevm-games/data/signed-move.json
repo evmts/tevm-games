@@ -1,0 +1,42 @@
+{
+  "rulesHash": "0x892293e3f33b1a0f915988084a4920c7c3bc22a37e09612ea1c1fa2527180ce7",
+  "before": {
+    "turn": 0,
+    "state": "0x0d00",
+    "head": "0xabababababababababababababababababababababababababababababababab",
+    "result": 0
+  },
+  "move": {
+    "turn": 1,
+    "previous": "0xabababababababababababababababababababababababababababababababab",
+    "seat": 0,
+    "data": "0x03",
+    "stateHash": "0x75ce6c3aa3be540200fb665dad833a07c5a33bc392dcb88335ae2900dd43e916",
+    "result": 0
+  },
+  "after": {
+    "turn": 1,
+    "state": "0x0a01",
+    "result": 0,
+    "head": "0x51d0fdee2079810d88e48197f6510a03ba441ec8dcb171259c1eac4358f4855d"
+  },
+  "refused": [
+    {
+      "label": "stale head",
+      "reason": "move does not extend the current head"
+    },
+    {
+      "label": "other seat's key",
+      "reason": "wrong signer"
+    },
+    {
+      "label": "false state hash",
+      "reason": "claimed transition differs from Zig WASM replay"
+    }
+  ],
+  "stored": [
+    "appended",
+    "duplicate",
+    "conflict"
+  ]
+}

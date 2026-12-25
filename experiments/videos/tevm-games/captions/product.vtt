@@ -1,0 +1,61 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.750
+Takeaway starts with thirteen counters. Take up to three at a time, and the last take wins.
+
+2
+00:00:05.750 --> 00:00:09.792
+We will play a full game using the project's own test example.
+
+3
+00:00:09.792 --> 00:00:15.125
+From the source folder, run this small script. It needs Node 22 and no installation.
+
+4
+00:00:15.125 --> 00:00:20.417
+It feeds the compiled Takeaway rules to the same interpreter that the web app uses.
+
+5
+00:00:20.417 --> 00:00:24.417
+The rules answer with two bytes: the whole state of the game.
+
+6
+00:00:24.417 --> 00:00:29.542
+The first byte is the number of counters left. The second says whose turn it is.
+
+7
+00:00:29.542 --> 00:00:34.667
+First, two illegal moves. Taking four is refused, and so is playing out of turn.
+
+8
+00:00:34.667 --> 00:00:37.667
+A refused move changes nothing.
+
+9
+00:00:37.667 --> 00:00:42.417
+Now the real game. Each side takes three, which leaves ten and then seven.
+
+10
+00:00:42.417 --> 00:00:46.125
+Two more threes bring the pile to four, and then to one.
+
+11
+00:00:46.125 --> 00:00:50.750
+Seat 0 takes the last counter, and the result changes from running to 1.
+
+12
+00:00:50.750 --> 00:00:55.667
+The final state is zero left with seat 1 to move, which means seat 0 has won.
+
+13
+00:00:55.667 --> 00:01:00.542
+Three things confirm it: the refusals, the final state, and the result code.
+
+14
+00:01:00.542 --> 00:01:04.875
+In the arcade itself, the same game opens from the command palette.
+
+15
+00:01:04.875 --> 00:01:09.625
+To make a variant, change the opening pile and compile it with Zig 0.16.0.
