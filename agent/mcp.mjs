@@ -15,8 +15,8 @@ const capabilities = [
   "game/deployment {game}", "match/tables {game}", "match/create {game,rules,proof}", "match/join {game,matchId}",
   "match/observe {game,matchId}", "match/prepare {game,matchId,seat,move}",
   "match/witness {game,matchId}", "match/prove {game,matchId}", "match/submit {game,matchId,event}", "match/settlement {game,matchId,proof?}", "games/list {}", "game/rules {game}", "practice/observe {game,table}",
-  "practice/play {game,table,turn,seat,move}",
-  ...(scope ? [] : ["games/create {name,description,path} or {name,description,runtime} (path is an absolute .wasm file, runtime is the module as hex)"])
+  "practice/play {game,table,turn,seat,move} (move is 0x-prefixed lower-case hex, e.g. \"0x03\")",
+  ...(scope ? [] : ["games/create {name,description,path} or {name,description,runtime} (path is an absolute .wasm file, runtime is the module as 0x-prefixed lower-case hex)"])
 ]
 const purpose = scope
   ? "Play one game whose rules are a WebAssembly module. This connection sees only game " + scope + ". "
