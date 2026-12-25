@@ -1,0 +1,61 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.708
+Tevm Games appears to its users as Base Arcade: twenty Base utilities and two small games.
+
+2
+00:00:05.708 --> 00:00:09.708
+You can use it on the web, as a Mac app, or through an agent.
+
+3
+00:00:09.708 --> 00:00:15.042
+The utilities look up chain data and prepare payments that your own wallet confirms.
+
+4
+00:00:15.042 --> 00:00:20.083
+The games run locally for practice, and anyone can add a game by compiling one.
+
+5
+00:00:20.083 --> 00:00:26.083
+Version 0.1.0 dates from 30 November 2026, when the project also reports a proof check on Base.
+
+6
+00:00:26.083 --> 00:00:30.875
+Main last changed on 18 December, moving to a newly published Tevm package.
+
+7
+00:00:30.875 --> 00:00:36.583
+The repository grew from 248 files to 374, and most of the new files are proofs and tests.
+
+8
+00:00:36.583 --> 00:00:41.625
+The largest addition is a verification folder that was absent from the release.
+
+9
+00:00:41.625 --> 00:00:47.250
+We counted 85 theorems in the source and reran the memory audit, which reported no drift.
+
+10
+00:00:47.250 --> 00:00:53.375
+The project reports 52 Node and 87 contract tests passing. We did not rerun those suites in full.
+
+11
+00:00:53.375 --> 00:00:58.708
+We found no usage figures. GitHub counts could not be read here, so they stay blank.
+
+12
+00:00:58.708 --> 00:01:03.625
+Paid play is not open either: the README says it waits for a funded operator.
+
+13
+00:01:03.625 --> 00:01:09.500
+Colyseus, boardgame.io, MUD and Dojo are established tools for multiplayer or on-chain games.
+
+14
+00:01:09.500 --> 00:01:14.958
+Tevm Games is weeks old, and it ships finished games as well as a format for new ones.
+
+15
+00:01:14.958 --> 00:01:19.875
+Watch for match counts, a live paid lobby, and a game from an outside author.

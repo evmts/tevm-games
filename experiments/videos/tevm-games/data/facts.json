@@ -1,0 +1,14 @@
+{
+  "as_of": "2026-12-25",
+  "base": "d407bf0ca3fb42e7fea546048c9c5dd94cf33066",
+  "tag_v0_1_0": "59510a7f6d7ec693aa83e58d66f7e52640490107",
+  "files": { "v0.1.0": 248, "main": 374 },
+  "net_new_files": [["verify", 74], ["test", 13], ["src", 7], [".smithers", 6], ["worker", 5], ["9 other areas", 21]],
+  "npm": [
+    { "name": "Colyseus", "package": "colyseus", "first": "2015-11-22", "latest": "2026-11-07", "version": "0.18.12" },
+    { "name": "boardgame.io", "package": "boardgame.io", "first": "2017-10-01", "latest": "2022-11-10", "version": "0.50.2" },
+    { "name": "MUD World", "package": "@latticexyz/world", "first": "2023-03-03", "latest": "2025-08-26", "version": "2.2.23" },
+    { "name": "Dojo core", "package": "@dojoengine/core", "first": "2023-07-03", "latest": "2026-07-11", "version": "2.0.0" }
+  ],
+  "bench_us": [["Takeaway: 1 step", 36.22, 32.54], ["Takeaway: 5 moves", 233.48, 200.84], ["Takeaway: 13 moves", 507.64, 425.91], ["Lines: 9 moves", 546.11, 327.28]]
+}
