@@ -85,7 +85,7 @@ Every number below was measured by `bash scripts/verify-all.sh` in a 4-vCPU Linu
 | Exhaustive Zig rules ([`test/zig`](test/zig)) | No overflow, bad cast or out-of-bounds index on any input the rules can tell apart | 125,698,048 calls; game trees of 1,705 (Takeaway) and 255,168 (Lines) playouts |
 | Hostile modules ([`test/fuzz-hostile.mjs`](test/fuzz-hostile.mjs)) | Fuel, memory, table and stack limits end in a named reason; wasmi equals V8 on generated modules | 30 limit cases, fuel threshold at 249,997 loop iterations, 1,500 modules and 4,500 calls equal |
 | Playout fuzz ([`test/fuzz.mjs`](test/fuzz.mjs)) | Random playouts, malformed inputs and mutated modules never trap or corrupt the host | 600 playouts, 2,000 probes, 200 mutated modules |
-| Node suites (`bun run test`) | Integration, runtime, channel, journal replay and prover layout | 52 pass, 0 fail, 7 skipped (they need a live Base RPC) |
+| Node suites (`bun run test`) | Integration, runtime, channel, journal replay and prover layout | 53 pass, 0 fail, 7 skipped (they need a live Base RPC) |
 | Foundry (`forge test --root contracts`) | Lobby, publication and verifier unit, fuzz and stateful invariant tests | 87 pass, 0 fail |
 | Runtime crate (`cargo test --manifest-path runtime/Cargo.toml`) | Game ABI checks, input limits and fuel in the wasmi crate itself | 5 pass, 0 fail |
 | Benchmark parity gate ([`bench/run.mjs`](bench/run.mjs)) | Every benchmarked call returns the same bytes on wasmi and V8 | 8,891 calls, 0 mismatches, tolerance 0 |

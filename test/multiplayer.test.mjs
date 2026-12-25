@@ -145,9 +145,14 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   assert.equal(second.seat,1)
   assert.equal(second.game,"lines")
   t.diagnostic('Signing moves')
+  let posts = 0, outage = false
   const http = serveHttp(async (req,res) => {
     let body = ""
     for await (const part of req) body += part
+    if (req.method === "POST") {
+      posts++
+      if (outage) { res.writeHead(503);res.end();return }
+    }
     const response = await relay({method:req.method,path:req.url,body:body || null})
     res.writeHead(response.status);res.end(response.body)
   }).listen(0,"127.0.0.1")
@@ -168,8 +173,14 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       const draft = await invoke("match/prepare",{game,matchId,seat,move:"0x04"})
       const signature = await call("eth_signTypedData_v4",[accounts[1],JSON.stringify(draft.typedData)])
       const input = {game,matchId,event:{...draft.move,signature}}
+      // The relay is down for the first attempt. The same signed move goes through once it is back.
+      outage = true
+      await assert.rejects(invoke("match/submit",input))
+      outage = false
       assert.equal(await invoke("match/submit",input),"Recorded.")
       assert.equal(await invoke("match/submit",input),"Recorded.")
+      // One refused post and one accepted post: the last call answered from the journal.
+      assert.equal(posts,2)
       continue
     }
     await [p1,p2][seat].matches.submit({matchId,seq,seat,moveData:"0x0"+move})
