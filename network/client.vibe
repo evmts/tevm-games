@@ -475,6 +475,8 @@ export async function connectNetwork(options: NetworkOptions): Promise<NetworkCl
       effect function poll() {
         while (open) {
           const pause = tick() catch effect (cause) => {
+            // Deliver the next good read even if no event is new, so the watcher learns that the interruption is over.
+            delivered = -2
             if (open) try notify(() => onError(describe(cause)))
             return 4000
           }

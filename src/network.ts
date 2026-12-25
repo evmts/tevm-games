@@ -7,6 +7,7 @@ import { fetchRelay } from "../network/platform.ts"
 import { replayArchive, type ArchivedMatch } from "../channel/Journal.vibe"
 import { gameRules, ruleRuntime, browserChainPlatform } from "./engine.ts"
 import type { ArcadePort } from "./port.ts"
+import { untilConnected } from "./reconnect.ts"
 
 export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
   const platform = browserChainPlatform
@@ -72,8 +73,9 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
       watch(id, stream, error) {
         let cancelled = false
         let stop: (() => void) | undefined
+        let leave: (() => void) | undefined
         const key = "arcade.channel.v1." + id
-        const resume = async () => {
+        const restore = async () => {
           const raw = localStorage.getItem(key)
           if (raw) {
             try {
@@ -82,7 +84,9 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
               if (!cancelled) stream(cached)
             } catch { /* A damaged cache is replaced by the confirmed stream. */ }
           }
-          if (cancelled) return
+        }
+        // Reads only. `player(false)` never opens the wallet, so this can repeat without the player.
+        const connect = async () => {
           const client = await player(false)
           if (cancelled) return
           stop = client.matches.watch(id, live => {
@@ -100,8 +104,9 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
             if (!cancelled) stream(live)
           }, error)
         }
-        void resume().catch(e => { if (!cancelled) error(e) })
-        return () => { cancelled = true; stop?.() }
+        void restore().then(() => { if (!cancelled) leave = untilConnected(connect, error, window) })
+          .catch(e => { if (!cancelled) error(e) })
+        return () => { cancelled = true; leave?.(); stop?.() }
       },
       submit: async input => (await player()).matches.submit(input)
     }

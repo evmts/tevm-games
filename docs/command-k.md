@@ -14,12 +14,14 @@ The palette covers the twenty Base utilities, games, tables, explorer and wallet
 
 ## Pair an agent
 
+Agent chat runs on the hosted arcade. On a local server, choose **Create** to connect your agent over MCP.
+
 1. Open **Commands → Agent chat → Connect an agent**.
 2. On the machine that runs your agent, paste the command shown in the app. It downloads a Node.js connector, checks its SHA-256 digest and prompts for your agent. Use Node 22 or newer. Claude Code and Codex use the account already signed in on that machine.
 3. Enter the six-digit code from the terminal in the arcade and approve. Leave the listener running. Type a question directly into Command-K and press Enter. Closing the palette or reloading the app preserves the conversation.
 4. Click an action in a reply to review its parameters. Use **Disconnect agent** to revoke access. If you close the listener, use the reconnect command it printed.
 
-A question can include your current arcade route, connected public wallet address and active game board. Its conversation grant permits public reads, action suggestions and replies. Wallet signing stays on the device. Queued, working and answered states reflect submission, agent claim and committed reply.
+A question can include your current arcade route, connected public wallet address and active game board. Its conversation grant permits public reads, action suggestions and replies. Wallet signing stays on the device. Queued, working and answered states reflect submission, agent claim and committed reply. A conversation holds 128 messages. A message it cannot accept is marked failed with the reason, and you can remove it.
 
 ## Other agent hosts
 

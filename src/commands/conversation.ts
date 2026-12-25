@@ -62,7 +62,7 @@ async function request<T>(path:string,owner:string,body?:unknown):Promise<T>{
   const response=await fetch(prefix+path,{method:body===undefined?"GET":"POST",headers:{authorization:"Bearer "+owner,...(body===undefined?{}:{"content-type":"application/json"})},
     body:body===undefined?undefined:JSON.stringify(body),credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(18000)})
   const data=await response.json().catch(()=>({}))
-  if(!response.ok)throw Error(typeof data.error==="string"?data.error:data.error?.message??"Arcade connection failed ("+response.status+").")
+  if(!response.ok)throw Object.assign(Error(typeof data.error==="string"?data.error:data.error?.message??"Arcade connection failed ("+response.status+")."),{status:response.status})
   return data
 }
 async function getOrCreate():Promise<Identity>{
@@ -84,13 +84,16 @@ async function getOrCreate():Promise<Identity>{
   return creating
 }
 const route=(auth:Identity,path="")=>"/api/conversations/"+encodeURIComponent(auth.id)+path
-function pending(id:string):{id:string;text:string}[]{
+/** A message this device has not delivered. `failed` is why the arcade will never accept it. */
+type Unsent = {id:string;text:string;failed?:string}
+const unsentTurn=(t:Unsent):ChatTurn=>({id:t.id,text:t.text,answer:"",status:t.failed?"failed: "+t.failed:"queued",actions:[]})
+function pending(id:string):Unsent[]{
   try {
     const parsed=JSON.parse(localStorage.getItem(outboxKey(id))??"[]")
     return Array.isArray(parsed)?parsed:[]
   } catch { return [] }
 }
-function savePending(id:string,turns:{id:string;text:string}[]){localStorage.setItem(outboxKey(id),JSON.stringify(turns))}
+function savePending(id:string,turns:Unsent[]){localStorage.setItem(outboxKey(id),JSON.stringify(turns))}
 function pairing(id:string):{attachRef:string;expiresAt:number}|null{
   try {
     const saved=JSON.parse(localStorage.getItem(attachKey(id))??"null")
@@ -114,23 +117,34 @@ async function sync(){
   const waiting=pending(auth.id)
   if(waiting.length){
     const unseen=waiting.filter(t=>!view.turns.some(existing=>existing.id===t.id))
-    if(unseen.length)publish({turns:[...view.turns,...unseen.map(t=>({...t,answer:"",status:"queued",actions:[]}))]})
+    if(unseen.length)publish({turns:[...view.turns,...unseen.map(unsentTurn)]})
   }
   if(!navigator.onLine)return
   await register(auth)
-  for(const turn of waiting){
-    await request(route(auth,"/turns"),auth.owner,turn)
+  let blocked:unknown
+  for(const turn of waiting.filter(t=>!t.failed)){
+    try { await request(route(auth,"/turns"),auth.owner,turn) }
+    catch(error){
+      const {status}=error as {status?:number}
+      if(!status)throw error
+      // Invalid content or a full conversation is refused for good. Anything else may pass later, in order.
+      if(![400,409,413].includes(status)){blocked=error;break}
+      savePending(auth.id,pending(auth.id).map(x=>x.id===turn.id?{...x,failed:textOf(error)}:x))
+      continue
+    }
     savePending(auth.id,pending(auth.id).filter(x=>x.id!==turn.id))
   }
   const data=await request<Remote>(route(auth),auth.owner)
+  const unsent=pending(auth.id).filter(t=>!data.turns.some(sent=>sent.id===t.id))
   const ref=pairing(auth.id)?.attachRef??""
   requestId=data.pairing?.requestId??""
   if(data.agent)localStorage.removeItem(attachKey(auth.id))
   publish({chatId:auth.id,phase:data.agent?"paired":requestId?"claimed":ref?"pairing":"unpaired",
     client:data.agent?.name??data.agent?.agentName??data.pairing?.agentName??"",reference:data.agent?"":ref,
     attachCommand:ref&&!data.agent?connectionCommand(ref):"",error:"",
-    turns:data.turns.map(t=>({id:t.id,text:t.text,answer:t.reply?.text??"",status:t.reply?"answered":t.status??"pending",
-      actions:(t.reply?.actions??[]).flatMap(a=>{try{return [{...a,command:formatSlash(a.name,a.arguments)}]}catch{return []}})}))})
+    turns:[...data.turns.map(t=>({id:t.id,text:t.text,answer:t.reply?.text??"",status:t.reply?"answered":t.status??"pending",
+      actions:(t.reply?.actions??[]).flatMap(a=>{try{return [{...a,command:formatSlash(a.name,a.arguments)}]}catch{return []}})})),...unsent.map(unsentTurn)]})
+  if(blocked)throw blocked
 }
 function schedule(){
   clearTimeout(timer)
