@@ -78,8 +78,10 @@ Build it:
 
 Register it from an app connection with
   await ctx.call("games/create", {name, description, path: "/absolute/path/game.wasm"})
-or pass the module as lower-case hex in "runtime" instead of "path". The call returns the game ID. The same module
-always has the same ID. Then play it with practice/observe and practice/play; moves are lower-case hex bytes.
+or pass the module in "runtime" instead of "path", as "0x" followed by lower-case hex. The call returns the game ID.
+The same module always has the same ID. Then read the table with practice/observe and play it with practice/play. A
+move is also "0x" followed by lower-case hex, two digits per byte. To take 3 pieces as the opening move:
+  await ctx.call("practice/play", {game, table: "local", turn: 0, seat: 0, move: "0x03"})
 Add "--game=<id>" to the MCP server arguments for a connection that can only see and play that one game.
 
 A game may carry its own board. The board is a second module, the view, stored inside game.wasm in the custom
@@ -160,7 +162,10 @@ export async function openHost(directory, scope) {
   }
   const keccak = bytes => vm.runPromise(Effect.flatMap(AbiCodec, codec => codec.keccak256(bytes)))
   const save = async ({ name, description, runtime }) => {
-    if (!name.trim() || name.length > 80 || description.length > 500 || !/^0x(?:[0-9a-f]{2})+$/.test(runtime) ||
+    if (!/^0x(?:[0-9a-f]{2})*$/.test(runtime)) {
+      throw new Error('The module in runtime must be "0x" followed by lower-case hex, two digits per byte.')
+    }
+    if (!name.trim() || name.length > 80 || description.length > 500 ||
       !runtime.startsWith(WASM_MAGIC) || runtime.length > 2 + 2 * MAX_MODULE) {
       throw new Error("Provide a name, a short description and a game module of at most " + MAX_MODULE + " bytes.")
     }
@@ -194,8 +199,11 @@ export async function openHost(directory, scope) {
   const append = async input => {
     const { game, table, turn, seat, move } = input
     const row = await gameOf(game)
+    if (typeof move !== "string" || !/^0x(?:[0-9a-f]{2})+$/.test(move)) {
+      throw new Error('Invalid move. A move must be "0x" followed by lower-case hex, two digits per byte.')
+    }
     if (!Number.isSafeInteger(turn) || turn < 0 || turn >= 1024 || (seat !== 0 && seat !== 1) ||
-      typeof move !== "string" || !/^0x(?:[0-9a-f]{2})+$/.test(move) || move.length > 2 + 2 * MAX_MOVE) throw new Error("Invalid move.")
+      move.length > 2 + 2 * MAX_MOVE) throw new Error("Invalid move.")
     const current = await readTable(game, table)
     const prior = db.prepare("SELECT seat,data FROM moves WHERE game=? AND tbl=? AND turn=?")
     const existing = prior.get(game, table, turn)
@@ -212,7 +220,7 @@ export async function openHost(directory, scope) {
     if (typeof input.runtime === "string") return input.runtime
     const path = input.path
     if (typeof path !== "string" || !isAbsolute(path) || extname(path) !== ".wasm") {
-      throw new Error("Provide the module as hex in runtime, or the absolute path of a .wasm file in path.")
+      throw new Error("Provide the module as 0x-prefixed hex in runtime, or the absolute path of a .wasm file in path.")
     }
     // Validate and read the same descriptor. Bound the read even if a build
     // changes its output file after inspection.
