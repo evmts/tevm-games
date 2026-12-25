@@ -97,6 +97,8 @@ interface Waiter {
   readonly resolve: (view: ArcadeView | null) => void
 }
 
+const INTERRUPTED = "Connection to the match was interrupted: "
+
 const messageOf = (error: unknown): string =>
   error instanceof Error && error.message !== "" ? error.message : String(error)
 
@@ -633,13 +635,18 @@ export class ArcadeStore {
     table.stop = this.port.matches.watch(
       grant.matchId,
       (stream) => {
-        table.queue = table.queue.then(() =>
-          this.replay(table, stream).catch((error: unknown) => this.failTable(table, messageOf(error)))
-        )
+        // A delivery after an interruption ends it. A move that was refused stays reported.
+        const interruption = table.error?.startsWith(INTERRUPTED) ? table.error : null
+        table.queue = table.queue.then(async () => {
+          await this.replay(table, stream)
+          if (this.table !== table || interruption === null || table.error !== interruption) return
+          table.error = null
+          this.commit()
+        }).catch((error: unknown) => this.failTable(table, messageOf(error)))
       },
       (error) => {
         if (this.table !== table) return
-        table.error = `Connection to the match was interrupted: ${messageOf(error)}`
+        table.error = INTERRUPTED + messageOf(error)
         this.commit()
       }
     )

@@ -9,7 +9,7 @@ import { mkdir, open, readFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { extname, isAbsolute, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { Effect, Layer, Logger, ManagedRuntime } from "effect"
+import { Effect, Exit, Layer, Logger, ManagedRuntime, Option } from "effect"
 import { publishGame } from "../network/agent.vibe"
 import { MAX_SINGLE_TX_GAME_BYTES } from "../network/abi.ts"
 import { parseWire } from "../network/wire.vibe"
@@ -251,6 +251,19 @@ export async function openHost(directory, scope) {
   const host = ManagedRuntime.make(NodeRuntime.layerHost({
     filename: join(directory, "runs.sqlite"), workspaceRoot: workspace, owner: { hostId: hostname() }, signals: []
   }, register).pipe(Layer.provideMerge(Layer.succeed(Logger.LogToStderr, true))))
+  const failed = (flow, executionId) => host.runPromise(flow.poll(executionId).pipe(
+    Effect.map(run => Option.isSome(run) && run.value._tag === "Complete" && Exit.isFailure(run.value.exit)),
+    Effect.catchTag("@smthrs/flow/FlowExecutionNotFound", () => Effect.succeed(false))
+  ))
+  // The journal replays a settled run, so a refused move would stay refused after it became legal. Each failed run hands
+  // over to a fresh one. A run that is active or succeeded keeps its ID, so it is joined or replayed and never repeated.
+  // Only RecordMove and RegisterGame may use this: a failed run of either saved no move or game, and saving the same one
+  // twice changes nothing. match/submit and match/prove are part of a paid match, so each keeps a single attempt.
+  async function runLocal(flow, payload, identity) {
+    let executionId = identity
+    for (let round = 1; await failed(flow, executionId); round++) executionId = digest(identity, round)
+    return host.runPromise(flow.execute(payload, { executionId }))
+  }
   const interpreter = await Effect.runPromise(QuickJsRunner.make({ steps: 2048 }))
   async function call(name, input) {
     switch (name) {
@@ -268,7 +281,7 @@ export async function openHost(directory, scope) {
         const { name, description } = input
         if (typeof name !== "string" || typeof description !== "string") throw new Error("Invalid game.")
         const runtime = await moduleHex(input)
-        return host.runPromise(createGame.execute({ name, description, runtime }, { executionId: digest("create", name, description, runtime) }))
+        return runLocal(createGame, { name, description, runtime }, digest("create", name, description, runtime))
       }
       case "game/rules": return gameOf(input.game)
       case "game/deployment": {
@@ -302,7 +315,7 @@ export async function openHost(directory, scope) {
       case "practice/play": {
         await gameOf(input.game)
         const { game, table, turn, seat, move } = input
-        return host.runPromise(playGame.execute({ game, table, turn, seat, move }, { executionId: digest("play",game,table,turn,seat,move) }))
+        return runLocal(playGame, { game, table, turn, seat, move }, digest("play",game,table,turn,seat,move))
       }
       default: throw new Error("Unknown capability.")
     }
