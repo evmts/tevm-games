@@ -14,7 +14,8 @@ runs = 256
 [invariant]
 runs = 64
 depth = 64
-fail_on_revert = false
+# The handler skips calls the lobby should refuse, so any revert is a defect.
+fail_on_revert = true
 
 [profile.proof]
 test = "proof-test"
