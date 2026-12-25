@@ -15,7 +15,8 @@ const capabilities = [
   "game/deployment {game}", "match/tables {game}", "match/create {game,rules,proof}", "match/join {game,matchId}",
   "match/observe {game,matchId}", "match/prepare {game,matchId,seat,move}",
   "match/witness {game,matchId}", "match/prove {game,matchId}", "match/submit {game,matchId,event}", "match/settlement {game,matchId,proof?}", "games/list {}", "game/rules {game}", "practice/observe {game,table}",
-  "practice/play {game,table,turn,seat,move}",
+  "practice/play {game,table,turn,seat,move}", "practice/moves {game,table} (every legal one-byte move)",
+  "practice/reply {game,table,turn} (the computer plays the seat to move)",
   ...(scope ? [] : ["games/create {name,description,path} or {name,description,runtime} (path is an absolute .wasm file, runtime is the module as hex)"])
 ]
 const purpose = scope

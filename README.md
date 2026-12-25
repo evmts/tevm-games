@@ -30,7 +30,7 @@ bun run build
 bun start
 ```
 
-Open `http://127.0.0.1:4376`. Open a game for local practice, or choose **Create** to copy the MCP configuration into your agent. The local server and the MCP process share a SQLite catalogue. The web app caches its shell, interpreter, and renderer for offline use. Two people can play a practice game on one device. For a previously opened live match, the browser replays its saved signed moves offline; signing a new live move requires reconnecting.
+Open `http://127.0.0.1:4376`. Open a game for local practice, or choose **Create** to copy the MCP configuration into your agent. The local server and the MCP process share a SQLite catalogue. The web app caches its shell, interpreter, and renderer for offline use. Two people can play a practice game on one device, or one person can play the computer at Lines or Takeaway. For a previously opened live match, the browser replays its saved signed moves offline; signing a new live move requires reconnecting.
 
 Open **Play → Find my tables** to recover the connected wallet’s seats from confirmed Base history, including after a reload or on a fresh device. Leaving a table keeps the seat. An unfilled table can be refunded by its player, and either player can refund a match after its settlement deadline. Refunds credit the wallet in the lobby contract; **Withdraw** transfers the credit in a separate wallet-approved transaction.
 
@@ -38,7 +38,7 @@ Open **Play → Find my tables** to recover the connected wallet’s seats from 
 
 Ask the connected agent to call `games/guide`. Write the rules in Zig and compile them to a standalone WASM module with the flags in the guide. Call `games/create` with its absolute file path, a name, and a description. The module's Keccak-256 hash identifies the game.
 
-A new game receives a browser play page and a game-scoped MCP connection supporting local practice, paid lobbies, and signed live moves. Games with confirmed Base lobbies can also be discovered from a fresh client using their module hash. To add a custom board, write a Zig view using [`games/view.zig`](games/view.zig) (see [`games/takeaway-view.zig`](games/takeaway-view.zig)). Compile the rules and view separately, run `node scripts/attach-view.mjs rules.wasm view.wasm game.wasm`, and pass the combined file to `games/create` so its hash commits to both modules. Games without a view use byte-entry controls.
+A new game receives a browser play page and a game-scoped MCP connection supporting local practice, paid lobbies, and signed live moves. In practice, `practice/moves` lists the legal moves and `practice/reply` has the computer play the seat to move. They need no code from the game, whose moves must be one byte and whose seats must take turns. Games with confirmed Base lobbies can also be discovered from a fresh client using their module hash. To add a custom board, write a Zig view using [`games/view.zig`](games/view.zig) (see [`games/takeaway-view.zig`](games/takeaway-view.zig)). Compile the rules and view separately, run `node scripts/attach-view.mjs rules.wasm view.wasm game.wasm`, and pass the combined file to `games/create` so its hash commits to both modules. Games without a view use byte-entry controls.
 
 See [`games/takeaway.zig`](games/takeaway.zig) for a complete game and [`games/abi.zig`](games/abi.zig) for the state/move layout. Every game call starts a fresh, fuel-limited `wasmi` instance. The browser and Cloudflare Worker run a WASM build of `wasmi`, and the SP1 guest links the same Rust crate.
 

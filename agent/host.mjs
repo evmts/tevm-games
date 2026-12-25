@@ -21,6 +21,7 @@ import { QuickJsRunner, Script } from "@smthrs/chain"
 import createGame, { RegisterGame } from "../.smithers/flows/create-game/flow.ts"
 import playGame, { RecordMove } from "../.smithers/flows/play-game/flow.ts"
 import { resultOf, stateAfter } from "../channel/Rules.vibe"
+import { chooseMove, legalMoves } from "../src/opponent.vibe"
 
 // Protocol limits shared by every host: module, state and move sizes in bytes.
 export const MAX_MODULE = 65536
@@ -80,6 +81,8 @@ Register it from an app connection with
   await ctx.call("games/create", {name, description, path: "/absolute/path/game.wasm"})
 or pass the module as lower-case hex in "runtime" instead of "path". The call returns the game ID. The same module
 always has the same ID. Then play it with practice/observe and practice/play; moves are lower-case hex bytes.
+practice/moves lists every legal one-byte move, and practice/reply {game, table, turn} lets the computer play the
+seat to move. Both work for any game whose moves are one byte and whose seats take turns. The game adds nothing for them.
 Add "--game=<id>" to the MCP server arguments for a connection that can only see and play that one game.
 
 A game may carry its own board. The board is a second module, the view, stored inside game.wasm in the custom
@@ -180,11 +183,12 @@ export async function openHost(directory, scope) {
     builtinIds.add(id)
     insert.run(id, titled(key), "", moduleOf(game))
   }
-  const readTable = async (game, table) => {
+  // `until` reads the table as it stood before that turn.
+  const readTable = async (game, table, until = Infinity) => {
     const row = await gameOf(game)
     if (typeof table !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(table)) throw new Error("Invalid practice table.")
     const rules = { runtime: row.runtime }
-    const events = history.all(game, table)
+    const events = history.all(game, table).filter(event => event.turn < until)
     let state = await vm.runPromise(stateAfter(rules))
     for (const event of events) {
       state = await vm.runPromise(stateAfter(rules, { state, seat: event.seat, data: event.data }))
@@ -234,6 +238,9 @@ export async function openHost(directory, scope) {
       await file.close()
     }
   }
+  // The work limit counts calls. A module can make each call slow, so a clock bounds the whole search too.
+  const consider = search => vm.runPromise(search.pipe(Effect.timeoutOrElse({ duration: "10 seconds",
+    orElse: () => Effect.fail(new Error("The computer took too long on this game.")) })))
   const network = await localNetwork(directory, gameLayer)
   const connected = () => {
     if (!network) throw new Error("Base lobbies are offline.")
@@ -299,6 +306,24 @@ export async function openHost(directory, scope) {
         return host.runPromise(submitMove.execute(payload,{executionId:digest("submit",payload)}))
       }
       case "practice/observe": return readTable(input.game, input.table)
+      case "practice/moves": {
+        const { runtime } = await gameOf(input.game)
+        const { state, turn, result } = await readTable(input.game, input.table)
+        const moves = await consider(legalMoves({ runtime }, state))
+        return { turn, result, moves: moves.map(({ seat, data }) => ({ seat, move: data })) }
+      }
+      case "practice/reply": {
+        const { game, table, turn } = input
+        const { runtime } = await gameOf(game)
+        // The choice depends only on the position, so a repeated request finds the move it already recorded.
+        // A different move at this turn stands: practice/play refuses to replace it.
+        const before = await readTable(game, table, turn)
+        if (before.turn !== turn) throw new Error("The table has moved on.")
+        const { seat, data: move } = await consider(chooseMove({ runtime }, before.state))
+        await call("practice/play", { game, table, turn, seat, move })
+        const { state, result } = await readTable(game, table, turn + 1)
+        return { turn, seat, move, state, result }
+      }
       case "practice/play": {
         await gameOf(input.game)
         const { game, table, turn, seat, move } = input

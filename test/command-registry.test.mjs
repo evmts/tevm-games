@@ -17,6 +17,9 @@ test("public positional commands and quoted MCP arguments validate identically",
   assert.deepEqual(parseSlash("/explorer 45000000"),{name:"explorer.lookup",arguments:{query:"45000000"}})
   assert.deepEqual(parseSlash("/request 12.50 USDC"),{name:"utility.request",arguments:{amount:"12.50"}})
   assert.deepEqual(parseSlash("/play takeaway"),{name:"game.practice",arguments:{game:"takeaway"}})
+  assert.deepEqual(parseSlash("/play takeaway computer"),{name:"game.practice",arguments:{game:"takeaway",opponent:"computer"}})
+  // Practice without an opponent still means both seats.
+  assert.equal(validateCommand("game.practice",{game:"lines"}).args.opponent,"self")
   assert.deepEqual(parseSlash('/utility.tokens query="USD Coin"').arguments,{query:"USD Coin"})
   assert.deepEqual(parseSlash("/send 5 USDC to 0xabcd").arguments,{amount:"5",asset:"usdc",to:"0xabcd"})
   for(const text of ["/nope","/play malformed","/play lines takeaway","/request amount=2 amount=3","/send arbitrary=0","/wallet constructor=oops"]) assert.throws(()=>parseSlash(text))
