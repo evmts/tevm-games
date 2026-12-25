@@ -1,0 +1,20 @@
+{
+  "name": "port-4061-player-settlement",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test.mjs",
+    "bench": "node bench.mjs",
+    "demo": "node demo.mjs"
+  },
+  "devDependencies": {
+    "@ethereumjs/block": "10.2.0",
+    "@ethereumjs/common": "10.2.0",
+    "@ethereumjs/evm": "10.2.0",
+    "@ethereumjs/tx": "10.2.0",
+    "@ethereumjs/util": "10.2.0",
+    "@ethereumjs/vm": "10.2.0",
+    "solc": "0.8.30",
+    "viem": "2.58.15"
+  }
+}
