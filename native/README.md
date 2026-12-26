@@ -16,7 +16,13 @@ The app verifies Apple's code-signing seal and the expected developer team befor
 
 ## Build and verify
 
-Use Xcode, Zig, the project’s locked dependencies including Voltaire 0.6.1, and a built first-party ZEVM checkout. `ZEVM_DIR` selects its native static library. `VOLTAIRE_ZIG_DIR` selects the corresponding Voltaire Zig source with its existing CKZG and BLST components. The package currently targets the minimum declared by the available Apple-silicon ZEVM build.
+Use Xcode, Zig, the project’s locked dependencies and a built first-party ZEVM checkout. `ZEVM_DIR` selects its native static library. `VOLTAIRE_ZIG_DIR` selects the corresponding Voltaire Zig source with its existing CKZG and BLST components. The package currently targets the minimum declared by the available Apple-silicon ZEVM build.
+
+**Packaging is blocked on a version mismatch.** The [workspace manifest](../package.json)
+and [lockfile](../bun.lock) pin `@tevm/voltaire` to 0.7.0. The [packager](build.sh)
+requires 0.6.1 and exits before signing on a locked install. Keep the check in
+place until the native build has been validated against the selected version.
+Run the following checks from the repository root.
 
 ```sh
 bun run build
@@ -24,6 +30,11 @@ native/test.sh
 caffeinate -di -t 180 native/test-webkit.sh
 caffeinate -di -t 180 native/test-commands.sh
 caffeinate -di -t 180 node native/test-hosted.mjs
+```
+
+Run the release steps only after the versions agree and the checks pass.
+
+```sh
 native/build.sh
 python3 native/notarize.py
 ```

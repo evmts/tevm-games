@@ -18,18 +18,56 @@ the same bytes from the same module, state and move.
       +-- rlib ----------------> SP1 guest
 ```
 
-## Build and test
+## Check the shipped runtime
+
+From the repository root with Node 22 or later, check the committed interpreter
+and run its tests offline. No Rust build or dependency install is needed.
 
 ```sh
-node runtime/build.mjs                          # cargo build, writes and checks runtime/wasmi.wasm
-node runtime/build.mjs --check                  # checks an existing runtime/wasmi.wasm
-cargo test --manifest-path runtime/Cargo.toml   # native tests of run()
-node --test runtime/test.mjs                    # the same cases through wasmi.wasm and host.mjs
+node runtime/build.mjs --check
+node --test runtime/test.mjs
 ```
 
-The build needs the Rust target `wasm32-unknown-unknown`. The first build writes
-`runtime/Cargo.lock`. Commit it; later builds pass `--locked`. Commit `runtime/wasmi.wasm`
-too: no host compiles Rust, and the Worker build copies it to `worker-dist/wasmi.wasm`.
+The check prints the byte count after verifying the imports and required
+exports. To test the Rust implementation, run
+`cargo test --locked --manifest-path runtime/Cargo.toml`. To rebuild, install
+the Rust target `wasm32-unknown-unknown` and run `node runtime/build.mjs`.
+That command uses the committed `runtime/Cargo.lock` with `--locked` and
+replaces `runtime/wasmi.wasm`. Review and commit intentional binary updates.
+
+## Load a pinned URL
+
+`loadRuntime` and `compileRuntime` accept a compiled module, local bytes or
+`{ url, integrity }`. A bare URL or string fails with `IntegrityError`.
+The pin is `sha384-` followed by the base64 SHA-384 digest of the trusted
+interpreter bytes. In the browser, [the engine](../src/engine.ts) gets the
+URL from Vite and the pin from `virtual:arcade-pins` at build time.
+
+This offline example uses a data URL to exercise the fetch path. Run it from
+the repository root. It prints `0x0d00`, the initial state of Takeaway.
+
+```sh
+node --input-type=module <<'JS'
+import { readFile } from "node:fs/promises"
+import { loadRuntime, ops } from "./runtime/host.mjs"
+import { pinOf } from "./runtime/pinned.mjs"
+
+const bytes = await readFile("runtime/wasmi.wasm")
+const url = new URL("data:application/wasm;base64," + bytes.toString("base64"))
+const run = await loadRuntime({ url, integrity: await pinOf(bytes) })
+const games = JSON.parse(await readFile("generated/games.json", "utf8"))
+const game = Buffer.from(games.takeaway.runtime.slice(2), "hex")
+const empty = new Uint8Array()
+const state = run(game, ops.initial, empty, 0, empty)
+if (!state.ok) throw new Error(state.reason)
+console.log("0x" + Buffer.from(state.output).toString("hex"))
+JS
+```
+
+For a remote URL, supply the expected pin from the trusted build. On a
+mismatch the loader retries once with `cache: "reload"`, then rejects a
+second mismatch before compilation. Check that the bundle and interpreter
+come from the same build. See [asset integrity](../docs/integrity.md).
 
 ## Game ABI, version 1
 
@@ -37,6 +75,7 @@ A game module has:
 
 - no imports and no start function
 - one memory of exactly 2 pages (initial 2, maximum 2), exported as `memory`
+- at most one table, limited to 4096 elements
 - exactly five more exports, all functions over `i32`, and no other export
 - at most 65536 bytes
 - no floating-point types or operators, no tail calls, no extended constant expressions
@@ -64,9 +103,12 @@ pub enum Error { Module, Input, Rejected, Trap, Output }   // Error::code() is -
 
 | `op` | Constant | Output |
 | --- | --- | --- |
-| 0 | `OP_INITIAL` | the initial state; `state`, `seat` and `data` are ignored |
+| 0 | `OP_INITIAL` | the initial state |
 | 1 | `OP_STEP` | the state after `seat` plays `data` on `state` |
-| 2 | `OP_RESULT` | one byte, 0 to 3; `seat` and `data` are ignored |
+| 2 | `OP_RESULT` | one byte, 0 to 3 |
+
+All operations validate the seat and input lengths. Pass seat `0` and empty
+byte arrays for unused inputs.
 
 | Error | Code | JS reason | Cause |
 | --- | --- | --- | --- |
@@ -76,10 +118,10 @@ pub enum Error { Module, Input, Rejected, Trap, Output }   // Error::code() is -
 | `Trap` | -4 | `trap` | the game trapped or ran out of fuel |
 | `Output` | -5 | `output` | length over 4096, result over 3, or a negative `game_initial` |
 
-SP1 guest dependency:
+SP1 guest dependency in [prover/guest/Cargo.toml](../prover/guest/Cargo.toml):
 
 ```toml
-tevm-game-runtime = { path = "../runtime" }
+tevm-game-runtime = { path = "../../runtime" }
 ```
 
 ## Outer WebAssembly ABI
@@ -100,7 +142,8 @@ calls an allocator and cannot write out of bounds if it respects the three sizes
 `runtime/host.mjs` implements this once for every JavaScript host:
 
 ```ts
-type RuntimeSource = WebAssembly.Module | Uint8Array | ArrayBuffer | URL | string
+interface PinnedRuntime { readonly url: string | URL; readonly integrity: string }
+type RuntimeSource = WebAssembly.Module | Uint8Array | ArrayBuffer | PinnedRuntime
 type RunOutcome = { ok: true; output: Uint8Array } | { ok: false; reason: "module" | "input" | "rejected" | "trap" | "output" }
 type RunGame = (module: Uint8Array, op: number, state: Uint8Array, seat: number, data: Uint8Array) => RunOutcome
 

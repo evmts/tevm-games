@@ -52,6 +52,8 @@ The hub submits its canonical stream in both modes: `TrustMeBro` accepts its cla
 
 ## Build, test & verify
 
+To try the interpreter offline with Node alone, follow the [pinned URL example](runtime/README.md#load-a-pinned-url). It loads the shipped runtime and prints Takeaway's initial state.
+
 The repository includes the compiled games, interpreter, raylib renderer, and contract descriptors so normal builds use committed artifacts. To rebuild them from source, install **Zig 0.16.0** (strictly byte-pinned for `generated/games.json` Keccak-256 hashes), `solc`, a Rust toolchain with the `wasm32-unknown-unknown` target, Emscripten `4.0.20`, and the `raylib` `5.5` source. Activate the Emscripten environment, set `RAYLIB_SRC` to the raylib source checkout, then run `bun run artifacts`.
 
 ```sh
@@ -66,7 +68,7 @@ bun run verify:audit         # MEMORY.md zero-drift audit (python3 scripts/check
 bun run bench                # Tick, playout and replay benchmarks with a 0-tolerance parity gate (add -- --smoke for CI mode)
 bun run test:contracts       # Foundry Solidity unit & stateful invariant suite (forge test --root contracts)
 bun run test:proof           # Settle committed signed match with a real SP1 Groth16 proof on a local EVM
-bash scripts/verify-all.sh   # Every gate above in order, one PASS or FAIL line each
+bash scripts/verify-all.sh   # One PASS or FAIL line per gate. Run test:proof separately.
 ```
 
 Browser tests use an externally installed Playwright via `PLAYWRIGHT_MODULE`. Set `ARCADE_BROWSER_SEATS=1` when running the multiplayer test to exercise paid seat recovery and wallet actions in Chromium against local Anvil.
