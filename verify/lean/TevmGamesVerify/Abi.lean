@@ -61,6 +61,12 @@ theorem window_length (bytes : List Nat) (n : Nat) : (window bytes n).length = n
 theorem window_self (bytes : List Nat) : window bytes bytes.length = bytes := by
   simp [window]
 
+/-- Once the host has written at least `len` bytes, further bytes cannot affect the window. -/
+theorem window_suffix_irrelevant (bytes suffix : List Nat) (len : Nat) (h : len ≤ bytes.length) :
+    window (bytes ++ suffix) len = window bytes len := by
+  unfold window
+  rw [List.append_assoc, List.take_append_of_le_length h, List.take_append_of_le_length h]
+
 /--
 `abi.written`: the status of a written state is its length, at most 4096, and the host
 reads back exactly the state. Otherwise the status is `BadState` and nothing is read.
@@ -129,5 +135,17 @@ theorem gameStep_bad_state_length (r : Rules) (stateLen : Int) (state : List Nat
   unfold gameStep
   rw [hb]
   rfl
+
+/-- Bytes past the declared move length change neither the status nor the returned state. -/
+theorem gameStep_move_suffix_irrelevant (r : Rules) (stateLen : Int) (state : List Nat)
+    (seat moveLen : Int) (move suffix : List Nat) (h : moveLen ≤ (move.length : Int)) :
+    gameStep r stateLen state seat moveLen (move ++ suffix) =
+      gameStep r stateLen state seat moveLen move := by
+  unfold gameStep
+  split
+  · rename_i used sent _ hsent
+    have := bounded_some hsent
+    rw [window_suffix_irrelevant move suffix sent (by omega)]
+  · rfl
 
 end TevmGames
