@@ -1,3 +1,4 @@
+import { subscribeLive } from "./subscribeLive.ts"
 import { Effect, ManagedRuntime } from "effect"
 import { gameWallet } from "./wallet/browser.ts"
 import { connectNetwork, makeClient, type NetworkClient } from "../network/client.vibe"
@@ -74,21 +75,19 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
         let stop: (() => void) | undefined
         const key = "arcade.channel.v1." + id
         const resume = async () => {
-          const raw = localStorage.getItem(key)
-          if (raw) {
-            try {
+          try {
+            const raw = localStorage.getItem(key)
+            if (raw) {
               const { archive, game } = JSON.parse(raw) as {archive: ArchivedMatch; game: keyof typeof gameRules}
               const cached = await ruleRuntime.runPromise(replayArchive(id, archive, gameRules[game]))
               if (!cancelled) stream(cached)
-            } catch { /* A damaged cache is replaced by the confirmed stream. */ }
-          }
+            }
+          } catch { /* A damaged or inaccessible cache does not block live updates. */ }
           if (cancelled) return
-          const client = await player(false)
-          if (cancelled) return
-          stop = client.matches.watch(id, live => {
+          stop = subscribeLive(async () => (await player(false)).matches, id, live => {
             if (live.opening) {
-              const grant = localStorage.getItem("arcade.seat")
               try {
+                const grant = localStorage.getItem("arcade.seat")
                 const seat = grant && JSON.parse(grant)
                 if (seat?.matchId === id && seat.game in gameRules) {
                   localStorage.setItem(key, JSON.stringify({game:seat.game, archive:{

@@ -110,14 +110,14 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   await assert.rejects(serveRelay({config,store,platform,builtins:{lines:builtins.takeaway,takeaway:builtins.lines}}))
   const relay = await serveRelay({config,store,platform,builtins})
   await assert.rejects(serveRelay({config:{...config, rules:{lines:config.rules.takeaway, takeaway:config.rules.lines}},store,platform}))
-  const connect = async account => {
+  const connect = async (account, link = relay) => {
     const wallet = {request:async ({method,params}) => {
       if (method === "eth_requestAccounts") return [account]
       const result = await call(method,params)
       if (method === "eth_sendTransaction") await call("anvil_mine",["0x6"])
       return result
     }}
-    const client = await connectNetwork({config,wallet,platform,relay,builtins})
+    const client = await connectNetwork({config,wallet,platform,relay:link,builtins})
     t.after(()=>client.dispose())
     return client
   }
@@ -194,12 +194,30 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   }
   const replayed = await (await fetch(endpoint)).json()
   assert.deepEqual(replayed.events.map(e => e.stateHash), stored.events.map(e => e.stateHash))
-  const recovery = await connect(accounts[0])
+  // A missed poll must not suppress the unchanged stream after recovery.
+  let interrupted = false
+  const recovery = await connect(accounts[0], request => {
+    if (interrupted) {
+      interrupted = false
+      throw new Error("offline for one poll")
+    }
+    return relay(request)
+  })
   await new Promise((resolve,reject) => {
+    const seen = []
+    const timer = setTimeout(() => { stop(); reject(new Error("Missing recovery stream")) }, 20000)
     const stop = recovery.matches.watch(matchId, recovered => {
+      seen.push(recovered.events.length)
+      if (seen.length === 1) { interrupted = true; return }
       stop()
-      try { assert.equal(recovered.events.length,5);resolve() } catch(e) {reject(e)}
-    },reject)
+      clearTimeout(timer)
+      try { assert.deepEqual(seen,[5,"offline",5]); resolve() } catch(e) { reject(e) }
+    }, error => {
+      if (String(error).includes("offline for one poll")) { seen.push("offline"); return }
+      stop()
+      clearTimeout(timer)
+      reject(error)
+    })
   })
   t.diagnostic('Settling fees')
   const {frame} = await invoke("match/observe",{game,matchId})

@@ -81,6 +81,7 @@ interface Table {
   result: ResultCode
   busy: boolean
   error: string | null
+  interruption: { message: string } | null
   /** Practice moves. */
   local: Array<{ seat: Seat; moveData: Hex }>
   /** Live: the confirmed events and the state after each prefix. */
@@ -171,10 +172,12 @@ export class ArcadeStore {
   private table: Table | null = null
   private endpoint: EndpointView = { phase: "idle", url: null, copied: false, error: null }
 
-  constructor(
-    private readonly port: ArcadePort,
-    private readonly platform: Platform
-  ) {
+  private readonly port: ArcadePort
+  private readonly platform: Platform
+
+  constructor(port: ArcadePort, platform: Platform) {
+    this.port = port
+    this.platform = platform
     this.catalog = GAME_KINDS.map((game) => ({
       game,
       name: GAME_COPY[game].name,
@@ -561,6 +564,7 @@ export class ArcadeStore {
       result: 0,
       busy: false,
       error: null,
+      interruption: null,
       local: [],
       events: [],
       trail: [],
@@ -587,6 +591,7 @@ export class ArcadeStore {
 
   private failTable(table: Table, error: string): void {
     if (this.table !== table) return
+    table.interruption = null
     table.phase = "failed"
     table.error = error
     this.commit()
@@ -633,20 +638,22 @@ export class ArcadeStore {
     table.stop = this.port.matches.watch(
       grant.matchId,
       (stream) => {
+        // A queued replay must not clear an outage reported after this delivery.
+        const interruption = table.interruption
         table.queue = table.queue.then(() =>
-          this.replay(table, stream).catch((error: unknown) => this.failTable(table, messageOf(error)))
+          this.replay(table, stream, interruption).catch((error: unknown) => this.failTable(table, messageOf(error)))
         )
       },
       (error) => {
-        if (this.table !== table) return
-        table.error = `Connection to the match was interrupted: ${messageOf(error)}`
+        if (this.table !== table || table.phase === "failed") return
+        table.interruption = { message: `Connection to the match was interrupted: ${messageOf(error)}` }
         this.commit()
       }
     )
   }
 
   /** Derives a live table's state from the canonical event stream. */
-  private async replay(table: Table, stream: MatchStream): Promise<void> {
+  private async replay(table: Table, stream: MatchStream, interruption: Table["interruption"]): Promise<void> {
     const grant = table.grant
     if (this.table !== table || grant === null || stream.matchId !== grant.matchId) return
     if (table.phase === "failed") return
@@ -682,6 +689,7 @@ export class ArcadeStore {
     if (first === null || decode(table.game, head) === null) {
       return this.failTable(table, `The replayed state is not a ${GAME_COPY[table.game].name} board.`)
     }
+    if (table.interruption === interruption) table.interruption = null
     table.events = events
     table.trail = trail
     table.head = head
@@ -834,7 +842,7 @@ export class ArcadeStore {
       options: canMove && decoded !== null ? optionsOf(table.game, decoded) : [],
       moves,
       result: table.result,
-      error: table.error
+      error: table.interruption?.message ?? table.error
     }
   }
 

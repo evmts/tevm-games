@@ -16,6 +16,10 @@ Base Arcade has 20 utilities and two local-first games. Choose **Continue on web
 | Bridge, Buy | Identify native bridge routes or get funding details for a Base address. Transfers and purchases take place with the selected external provider. |
 | Lines, Takeaway | Play locally or join a configured paid lobby. The browser and hub replay each signed move in the same wasmi interpreter. See [game creation and channels](../README.md#create-a-game). |
 
+## Reconnecting to a live table
+
+When you reopen a saved table, the browser can show the last confirmed moves while it reconnects. If the first connection fails, the browser retries after one second and doubles the wait up to 30 seconds. Leaving the table stops retries. A successful replay clears the connection warning even if nobody has moved. Reconnecting does not resubmit a move or request a wallet signature.
+
 ## Wallets and verification
 
 In the browser, choose an installed wallet to share its account. A payment request link supplies the asset, recipient and amount. Signing follows a separate review and wallet confirmation. Base RPC provides balances and simulations. Public archive discovery identifies candidate blocks, whose receipts and holdings the app checks against Base.

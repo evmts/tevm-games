@@ -475,6 +475,9 @@ export async function connectNetwork(options: NetworkOptions): Promise<NetworkCl
       effect function poll() {
         while (open) {
           const pause = tick() catch effect (cause) => {
+            // The first successful poll after an outage signals recovery even
+            // if the table has not changed since the last delivery.
+            delivered = -2
             if (open) try notify(() => onError(describe(cause)))
             return 4000
           }
