@@ -100,11 +100,15 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
     if(!hash.test(args.id??"")) throw new Error("Enter the game’s 32-byte WASM hash.")
     return navigate(item.label,"?game="+args.id!.toLowerCase())
   }
-  if(id.startsWith("game.authored-")) {
+  if(id.startsWith("game.authored-") || (id==="game.restart" && authoredId())) {
     if(!authoredId()) throw new Error("Open an authored game first.")
     const {currentPractice}=await import("../authoredPractice.ts")
     const p=currentPractice()
-    if(id==="game.authored-move") {
+    if(id==="game.restart") {
+      if(origin==="agent") return review(item.label,location.href.split("#")[0]!)
+      p.restart()
+      window.dispatchEvent(new Event("arcade:authored-updated"))
+    } else if(id==="game.authored-move") {
       if(origin==="agent") return review(item.label,location.href.split("#")[0]!)
       if(!/^0x(?:[0-9a-fA-F]{2}){0,1024}$/.test(args.data??"")) throw new Error("Enter hex move bytes.")
       await p.play(Number(args.seat),args.data!)
