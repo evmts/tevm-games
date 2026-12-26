@@ -22,6 +22,8 @@ The palette covers the twenty Base utilities, games, tables, explorer and wallet
 
 A question can include your current arcade route, connected public wallet address and active game board. Its conversation grant permits public reads, action suggestions and replies. Wallet signing stays on the device. Queued, working and answered states reflect submission, agent claim and committed reply.
 
+If a message cannot be sent, earlier replies still update. The unsent message stays queued ahead of later messages. Choose **Try again** to retry or **Cancel message** to remove it.
+
 ## Other agent hosts
 
 For an Agent Client Protocol host, append `--agent acp --bin /path/to/agent -- <agent arguments>` to the pairing command. The executable must speak ACP over stdio. The listener delivers each question to that host and supplies the arcade read tools via MCP.
