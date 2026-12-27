@@ -13,9 +13,11 @@ import type { GameKind, Hex, Seat } from "./port.ts"
 
 export const GAME_KINDS: ReadonlyArray<GameKind> = ["lines", "takeaway"]
 
+const TAKEAWAY_PILE = 13
+
 export const GAME_COPY: Record<GameKind, { readonly name: string; readonly rule: string }> = {
   lines: { name: "Lines", rule: "Claim three cells in a row. Nine cells, two seats." },
-  takeaway: { name: "Takeaway", rule: "Take 1, 2 or 3 from a pile of 13. The last take wins." }
+  takeaway: { name: "Takeaway", rule: `Take 1, 2 or 3 from a pile of ${TAKEAWAY_PILE}. The last take wins.` }
 }
 
 export interface Decoded {
@@ -47,7 +49,7 @@ export const decode = (game: GameKind, state: string): Decoded | null => {
   }
   if (bytes.length !== 2) return null
   const [remaining, next] = bytes as [number, number]
-  if (next > 1) return null
+  if (remaining > TAKEAWAY_PILE || next > 1) return null
   return { cells: [], remaining, turn: next === 0 ? 0 : 1 }
 }
 
