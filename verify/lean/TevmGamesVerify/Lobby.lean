@@ -118,6 +118,17 @@ theorem refundUnfilled_live {now : Nat} (hi : Inv s) (hs : s.game.status = .open
   rw [ite_eq_left ⟨hs, Or.inl rfl, by omega⟩]
   exact ⟨_, rfl⟩
 
+/-- In a solvent open game, an outsider can trigger a refund exactly when
+    the join deadline has passed. The deadline itself still permits joining. -/
+theorem refundUnfilled_outsider_iff {sender now : Nat} (hi : Inv s)
+    (hs : s.game.status = .open_) (hne : sender ≠ seated s.game) :
+    (∃ next, refundUnfilled s sender now = some next) ↔ now > s.game.joinDeadline := by
+  obtain ⟨_, he⟩ := hi
+  simp only [held, hs] at he
+  have funded : s.game.fee ≤ s.escrowed := by omega
+  by_cases expired : now > s.game.joinDeadline <;>
+    simp [refundUnfilled, hs, hne, funded, expired]
+
 /-! ## Disputes: one deadline, one outcome -/
 
 /-- At any one time an active game can be settled or refunded, never both. -/

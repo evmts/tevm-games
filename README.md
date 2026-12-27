@@ -79,7 +79,7 @@ Every number below was measured by `bash scripts/verify-all.sh` in a 4-vCPU Linu
 
 | Gate | What it proves or checks | Measured result |
 | --- | --- | --- |
-| Lean 4 proofs ([`verify/lean`](verify/lean)) | Game ABI bounds, Takeaway and Lines rules, channel replay, lobby escrow | 85 theorems in 5 modules, 0 `sorry`, standard axioms only |
+| Lean 4 proofs ([`verify/lean`](verify/lean)) | Game ABI bounds, Takeaway and Lines rules, channel replay, lobby escrow | 88 explicit theorem declarations in 5 modules, 0 `sorry`, standard axioms only |
 | SMT proofs ([`verify/smt`](verify/smt)) | Integer casts, slice bounds, termination bounds, ledger conservation, deadline exclusivity | 30 of 30 theorems `unsat`, 26 vacuity checks `sat`, 30 source functions pinned |
 | Fail-closed checks | A flipped pin, an edited source function, a false claim and contradictory hypotheses must fail | 7 of 7 (SMT), 10 of 10 (audit) |
 | Memory and boundary audit ([`MEMORY.md`](MEMORY.md)) | Every cast, write, foreign call, signature check and escrow movement has a row and an argument | 99 scopes in 21 files, 385 operations, 0 drift |
