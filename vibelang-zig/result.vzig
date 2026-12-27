@@ -1,0 +1,7 @@
+result BadLength -1
+result BadState -2
+result BadSeat -3
+result BadMove -4
+result NotYourTurn -5
+result CellTaken -6
+result GameOver -7

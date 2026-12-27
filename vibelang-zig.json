@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "forms": {
+    "reject": {
+      "fields": {
+        "reason": "id"
+      },
+      "key": "reason",
+      "emit": "    $reason,\n"
+    },
+    "result": {
+      "fields": {
+        "reason": "ref:reject",
+        "code": "i32"
+      },
+      "key": "code",
+      "emit": "        error.$reason => $code,\n"
+    }
+  },
+  "regions": [
+    {
+      "form": "reject",
+      "file": "games/abi.zig",
+      "source": "vibelang-zig/reject.vzig",
+      "start": 22,
+      "lines": 7
+    },
+    {
+      "form": "result",
+      "file": "games/abi.zig",
+      "source": "vibelang-zig/result.vzig",
+      "start": 35,
+      "lines": 7
+    }
+  ]
+}

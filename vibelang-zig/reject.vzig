@@ -1,0 +1,7 @@
+reject BadLength
+reject BadState
+reject BadSeat
+reject BadMove
+reject NotYourTurn
+reject CellTaken
+reject GameOver
