@@ -24,7 +24,7 @@ cd verify/lean && lake build
 | `TevmGamesSpec/Lobby.lean` | The escrow, credit and status rules of `contracts/src/GameLobby.sol` |
 | `TevmGamesSpec/Main.lean` | The oracle executable `tevm-games-lean-ref` |
 
-`TevmGamesVerify` contains 88 explicit theorem declarations about that model. The ones that matter most:
+`TevmGamesVerify` contains 90 explicit theorem declarations about that model. The ones that matter most:
 
 | Theorem | Statement |
 | --- | --- |
@@ -39,9 +39,10 @@ cd verify/lean && lake build
 | `TevmGames.Lobby.settle_inv` and five more | Every transition keeps `balance = escrowed + totalCredits` |
 | `TevmGames.Lobby.settle_live`, `refundExpired_live` | The checked escrow subtraction cannot revert, so funds are never stuck |
 | `TevmGames.Lobby.refundUnfilled_outsider_iff` | In a solvent open game, an outsider can trigger a refund only after the join deadline and can always do so then |
+| `TevmGames.Lobby.withdraw_effects`, `no_repeat_withdraw` | In the ledger model a withdrawal clears exactly one credit and debits its value from both totals. An immediate repeat fails. |
 | `TevmGames.Lobby.no_double_settlement` | A settled game can be neither settled again nor refunded |
 
-`TevmGamesVerify/Audit.lean` runs at build time. It fails the build if any theorem depends on `sorryAx`, on `Lean.ofReduceBool` (`native_decide`) or on any axiom other than `propext`, `Classical.choice` and `Quot.sound`, and if it finds fewer than 88 theorems.
+`TevmGamesVerify/Audit.lean` runs at build time. It fails the build if any theorem depends on `sorryAx`, on `Lean.ofReduceBool` (`native_decide`) or on any axiom other than `propext`, `Classical.choice` and `Quot.sound`, and if it finds fewer than 90 theorems.
 
 `head_binds_log` takes collision freedom of the move hash as a hypothesis. Signatures are outside the model: `accept` in Lean is the protocol after the signer check.
 

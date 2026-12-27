@@ -88,6 +88,29 @@ theorem withdraw_inv {account : Nat} (hi : Inv s) (h : withdraw s account = some
     omega
   · cases h
 
+/-- A successful withdrawal debits exactly the account's credit, leaving
+    other accounts, escrow and the game unchanged. -/
+theorem withdraw_effects {account : Nat} (h : withdraw s account = some s') :
+    s'.balance + s.credits account = s.balance ∧
+    s'.totalCredits + s.credits account = s.totalCredits ∧
+    s'.credits account = 0 ∧
+    (∀ a, a ≠ account → s'.credits a = s.credits a) ∧
+    s'.escrowed = s.escrowed ∧ s'.game = s.game := by
+  unfold withdraw at h
+  split at h
+  · rename_i hc
+    injection h with heq
+    subst s'
+    refine ⟨Nat.sub_add_cancel hc.2.2, Nat.sub_add_cancel hc.2.1, ?_, ?_, rfl, rfl⟩
+    · simp
+    · intro a ha
+      simp [ha]
+  · cases h
+
+theorem no_repeat_withdraw {account : Nat} (h : withdraw s account = some s') :
+    withdraw s' account = none := by
+  simp [withdraw, (withdraw_effects h).2.2.1]
+
 /-! ## Liveness: the checked subtraction of escrow never reverts -/
 
 /-- The hub can always settle an active game with a terminal result before the deadline. -/

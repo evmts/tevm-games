@@ -27,8 +27,8 @@ elab "#audit_tevm_games" : command => do
     | .thmInfo _ => if (`TevmGames).isPrefixOf name then acc.push name else acc
     | _ => acc
   let proved := names.filter fun name => inVerify name && !name.isInternal
-  if proved.size < 88 then
-    throwError "axiom audit found only {proved.size} theorems in TevmGamesVerify; expected at least 88"
+  if proved.size < 90 then
+    throwError "axiom audit found only {proved.size} theorems in TevmGamesVerify; expected at least 90"
   for name in names do
     for ax in (← Lean.collectAxioms name) do
       unless allowed.contains ax do
