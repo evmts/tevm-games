@@ -20,3 +20,7 @@ The agent connects to the MCP URL using its bearer and Streamable HTTP JSON. `co
 The SQLite Durable Objects cap a conversation at 128 turns, an input at 4,096 characters, a reply at 8,192, and an HTTP body at 24 KiB. Separate limits protect creation, pairing, posts and tool calls. The Worker persists credential digests and never records bearer values, code verifiers, or request bodies in logs. [Worker integration test](../test/conversation.test.mjs)
 
 Run `ARCADE_CONVERSATION_BASE_RPC=https://mainnet.base.org node --import=vibelang/register --test test/conversation.test.mjs` to exercise the built Worker, SQLite restart recovery and actual USDC metadata reads. `node test/hosted-conversation.mjs <public-origin>` repeats the agent journey on an existing deployment with a fresh synthetic grant and revokes it on exit.
+
+## Investigate server errors
+
+Filter Worker logs for `conversation_request_failed`. The edge emits one event per HTTP 5xx with `route` (`conversations` or `attach`), `status` and elapsed `durationMs`. For repeated 500s, check Durable Object failures and latency. For 503s during creation, check whether a shard has reached its 12,000-session limit. The event excludes request and response content, identifiers and exception details.
