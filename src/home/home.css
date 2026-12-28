@@ -63,9 +63,16 @@
   gap: var(--space-5);
   min-height: var(--bar);
   padding: 0 max(var(--space-4), env(safe-area-inset-right)) 0 max(var(--space-4), env(safe-area-inset-left));
+  border-bottom: var(--border);
+}
+/* A backdrop-filter on the bar itself would make it the containing block of the fixed phone tabs. */
+.hm-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(12px);
-  border-bottom: var(--border);
 }
 
 .hm-wordmark {

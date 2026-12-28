@@ -5,7 +5,7 @@ const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || "@playwright/test
 const base=new URL(process.argv[2]||"http://127.0.0.1:4594")
 const browser=await chromium.launch()
 try {
-  const context=await browser.newContext({viewport:{width:1040,height:800}})
+  const context=await browser.newContext({viewport:{width:1040,height:800},hasTouch:true})
   const page=await context.newPage()
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -64,6 +64,13 @@ try {
   await page.setViewportSize({width:375,height:750})
   await launch.click();await search.waitFor()
   const width=await dialog.evaluate(x=>x.getBoundingClientRect().width);assert.ok(width<=375&&width>200)
+  await search.fill("/request 12.50 USDC")
+  await dialog.locator('[data-pick="utility.request"]').tap()
+  assert.equal(await dialog.getByLabel("USDC amount").inputValue(),"12.50")
+  await dialog.getByRole("button",{name:"Back",exact:true}).tap()
+  await search.fill("/req")
+  await dialog.locator('[data-pick="utility.request"]').tap()
+  assert.equal(await dialog.getByLabel("USDC amount").inputValue(),"")
   await dialog.getByRole("button",{name:"Agent chat"}).click()
   await dialog.getByRole("textbox",{name:"Message your agent"}).waitFor()
   await page.keyboard.press("Escape")

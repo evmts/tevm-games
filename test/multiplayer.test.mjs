@@ -20,6 +20,9 @@ import { stateAfter } from "../channel/Rules.vibe"
 import { publishGame } from "../network/agent.vibe"
 import { connectNetwork } from "../network/client.vibe"
 import { nodeSqlite } from "../network/platform.ts"
+import { storedOutbox } from "../network/outbox.ts"
+import { liveTables } from "../src/authoredNetwork.vibe"
+import { CustomTransport } from "voltaire-effect/transport"
 import { startWorker } from "./worker.mjs"
 import { serveRelay } from "../network/relay.vibe"
 import { sqlEventStore } from "../network/store.vibe"
@@ -110,14 +113,16 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   await assert.rejects(serveRelay({config,store,platform,builtins:{lines:builtins.takeaway,takeaway:builtins.lines}}))
   const relay = await serveRelay({config,store,platform,builtins})
   await assert.rejects(serveRelay({config:{...config, rules:{lines:config.rules.takeaway, takeaway:config.rules.lines}},store,platform}))
-  const connect = async account => {
+  let prompts = 0
+  const connect = async (account, link = relay, outbox) => {
     const wallet = {request:async ({method,params}) => {
       if (method === "eth_requestAccounts") return [account]
+      if (method === "eth_signTypedData_v4") prompts++
       const result = await call(method,params)
       if (method === "eth_sendTransaction") await call("anvil_mine",["0x6"])
       return result
     }}
-    const client = await connectNetwork({config,wallet,platform,relay,builtins})
+    const client = await connectNetwork({config,wallet,platform,relay:link,builtins,outbox})
     t.after(()=>client.dispose())
     return client
   }
@@ -145,9 +150,14 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   assert.equal(second.seat,1)
   assert.equal(second.game,"lines")
   t.diagnostic('Signing moves')
+  let posts = 0, outage = false
   const http = serveHttp(async (req,res) => {
     let body = ""
     for await (const part of req) body += part
+    if (req.method === "POST") {
+      posts++
+      if (outage) { res.writeHead(503);res.end();return }
+    }
     const response = await relay({method:req.method,path:req.url,body:body || null})
     res.writeHead(response.status);res.end(response.body)
   }).listen(0,"127.0.0.1")
@@ -162,17 +172,92 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   const game = (await agent.call("games/list",{})).find(row=>row.name==="Lines").id
   assert.equal(game, builtins.lines)
   const invoke = (name,input) => agent.run("return done(await ctx.call("+JSON.stringify(name)+","+JSON.stringify(input)+"))")
+  // The first three moves meet the three ways a connection fails around a signature.
+  const recorded = async () => (await Effect.runPromise(store.load(matchId)))?.events ?? []
+  const device = () => {
+    const disk = new Map()
+    return storedOutbox({get:key=>disk.get(key) ?? null, set:(key,value)=>value === null ? disk.delete(key) : disk.set(key,value)})
+  }
+  const deliveryOf = (client, wanted) => new Promise((resolve,reject) => {
+    const timer = setTimeout(() => { stop(); reject(new Error("Missing delivery")) }, 20000)
+    const stop = client.matches.watch(matchId, stream => {
+      if (!wanted(stream)) return
+      clearTimeout(timer); queueMicrotask(() => stop()); resolve(stream)
+    }, () => {})
+  })
+  const interruptedMove = [
+    async (seq, seat, moveData) => {
+      t.diagnostic("The hub records a move and its answer is lost")
+      let lose = true
+      const client = await connect(accounts[seat], async request => {
+        const answer = await relay(request)
+        if (request.method === "POST" && lose) { lose = false; throw new Error("connection reset") }
+        return answer
+      }, device())
+      await assert.rejects(client.matches.submit({matchId,seq,seat,moveData}), {code:"undelivered"})
+      assert.equal((await recorded()).length, seq + 1)
+      const stream = await deliveryOf(client, stream => stream.events.length === seq + 1)
+      assert.equal(stream.outbox, null)
+      assert.equal(prompts, 1)
+    },
+    async (seq, seat, moveData) => {
+      t.diagnostic("A move never reaches the hub and the page reloads")
+      const disk = device()
+      let offline = false
+      const link = async request => { if (offline && request.method === "POST") throw new Error("offline"); return relay(request) }
+      const before = await connect(accounts[seat], link, disk)
+      offline = true
+      await assert.rejects(before.matches.submit({matchId,seq,seat,moveData}), {code:"undelivered"})
+      await assert.rejects(before.matches.submit({matchId,seq,seat,moveData:"0x08"}), {code:"signed"})
+      await assert.rejects(before.matches.submit({matchId,seq,seat,moveData}), {code:"undelivered"})
+      assert.equal((await recorded()).length, seq)
+      const other = await connect(accounts[1 - seat], link, disk)
+      assert.equal((await deliveryOf(other, () => true)).outbox, null)
+      assert.equal(disk.read(matchId)?.data, moveData, "another account in this browser must not erase the saved move")
+      const after = await connect(accounts[seat], link, disk)
+      const waiting = await deliveryOf(after, () => true)
+      assert.deepEqual(waiting.outbox, {seq,seat,moveData})
+      offline = false
+      const sent = await deliveryOf(after, stream => stream.events.length === seq + 1)
+      assert.equal(sent.events[seq].moveData, moveData)
+      assert.equal(sent.outbox, null)
+      assert.equal(disk.read(matchId), null)
+      assert.equal(prompts, 2)
+    },
+    async (seq, seat, moveData) => {
+      t.diagnostic("Two devices of one player sign different moves for one turn")
+      let offline = true
+      const laptop = await connect(accounts[seat], async request => {
+        if (offline && request.method === "POST") throw new Error("offline")
+        return relay(request)
+      }, device())
+      await assert.rejects(laptop.matches.submit({matchId,seq,seat,moveData:"0x08"}), {code:"undelivered"})
+      await p1.matches.submit({matchId,seq,seat,moveData})
+      offline = false
+      const stream = await deliveryOf(laptop, stream => stream.events.length === seq + 1)
+      assert.equal(stream.events[seq].moveData, moveData)
+      assert.equal(stream.outbox, null)
+      assert.equal(prompts, 4)
+    }
+  ]
   for (const [seq, move] of [0,3,1,4,2].entries()) {
     const seat = seq % 2
     if (seq === 3) {
       const draft = await invoke("match/prepare",{game,matchId,seat,move:"0x04"})
       const signature = await call("eth_signTypedData_v4",[accounts[1],JSON.stringify(draft.typedData)])
       const input = {game,matchId,event:{...draft.move,signature}}
+      // The relay is down for the first attempt. The same signed move goes through once it is back.
+      outage = true
+      await assert.rejects(invoke("match/submit",input))
+      outage = false
       assert.equal(await invoke("match/submit",input),"Recorded.")
       assert.equal(await invoke("match/submit",input),"Recorded.")
+      // One refused post and one accepted post: the last call answered from the journal.
+      assert.equal(posts,2)
       continue
     }
-    await [p1,p2][seat].matches.submit({matchId,seq,seat,moveData:"0x0"+move})
+    if (seq < 3) await interruptedMove[seq](seq, seat, "0x0" + move)
+    else await [p1,p2][seat].matches.submit({matchId,seq,seat,moveData:"0x0"+move})
   }
   // The module refuses an illegal move in every host: the game is over, and cell 0 is taken.
   await assert.rejects(p2.matches.submit({matchId,seq:5,seat:1,moveData:"0x05"}))
@@ -194,12 +279,30 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   }
   const replayed = await (await fetch(endpoint)).json()
   assert.deepEqual(replayed.events.map(e => e.stateHash), stored.events.map(e => e.stateHash))
-  const recovery = await connect(accounts[0])
+  // A missed poll must not suppress the unchanged stream after recovery.
+  let interrupted = false
+  const recovery = await connect(accounts[0], request => {
+    if (interrupted) {
+      interrupted = false
+      throw new Error("offline for one poll")
+    }
+    return relay(request)
+  })
   await new Promise((resolve,reject) => {
+    const seen = []
+    const timer = setTimeout(() => { stop(); reject(new Error("Missing recovery stream")) }, 20000)
     const stop = recovery.matches.watch(matchId, recovered => {
+      seen.push(recovered.events.length)
+      if (seen.length === 1) { interrupted = true; return }
       stop()
-      try { assert.equal(recovered.events.length,5);resolve() } catch(e) {reject(e)}
-    },reject)
+      clearTimeout(timer)
+      try { assert.deepEqual(seen,[5,"offline",5]); resolve() } catch(e) { reject(e) }
+    }, error => {
+      if (String(error).includes("offline for one poll")) { seen.push("offline"); return }
+      stop()
+      clearTimeout(timer)
+      reject(error)
+    })
   })
   t.diagnostic('Settling fees')
   const {frame} = await invoke("match/observe",{game,matchId})
@@ -273,6 +376,22 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   const signature = await call("eth_signTypedData_v4",[accounts[0],JSON.stringify(draft.typedData)])
   assert.equal(await scoped.call("match/submit",{game:custom,matchId:table.matchId,event:{...draft.move,signature}}),"Recorded.")
   assert.equal((await scoped.call("match/observe",{game:custom,matchId:table.matchId})).frame.turn,1)
+  t.diagnostic("An authored table keeps a signed move while the hub is away")
+  const parsed = await Effect.runPromise(parseConfig(config))
+  const opponent = ManagedRuntime.make(Layer.mergeAll(chainLayer(parsed,platform), CustomTransport({
+    request: async ({method,params}) => { if (method === "eth_signTypedData_v4") prompts++; return method === "eth_accounts" ? [accounts[1]] : call(method,params) }
+  })))
+  t.after(() => opponent.dispose())
+  const disk = device(), asked = prompts
+  let away = true
+  const page = liveTables(parsed, async request => { if (away && request.method === "POST") throw new Error("offline"); return relay(request) }, disk)
+  const playAs = move => opponent.runPromise(page.play(custom,table.matchId,accounts[1],move))
+  await assert.rejects(playAs("0x04"), {code:"undelivered"})
+  await assert.rejects(playAs("0x05"), {code:"signed"})
+  away = false
+  assert.equal((await playAs("0x04")).view.turn,2)
+  assert.equal(prompts, asked + 1)
+  assert.equal(disk.read(table.matchId),null)
   assert.deepEqual(await p1.seats(),[])
   assert.deepEqual((await p1.lobbies.recover([])).authored,[
     {matchId:table.matchId,gameId:custom,seat:0,refundable:false}

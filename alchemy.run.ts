@@ -1,6 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import * as Alchemy from "alchemy"
 import { Config, Effect, Layer } from "effect"
+import { OPENINGS } from "./worker/openings.ts"
 
 const state = Layer.unwrap(Effect.gen(function* () {
   return (yield* Alchemy.ALCHEMY_DEV) ? Alchemy.localState() : Cloudflare.state()
@@ -14,7 +15,8 @@ export default Alchemy.Stack("tevm-games", { providers: Cloudflare.providers(), 
     bundle: false,
     compatibility: { date: "2026-10-01" },
     assets: { directory: "./dist", runWorkerFirst: ["/api/*","/downloads/*"] },
-    env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub"), CONVERSATIONS: Cloudflare.DurableObject("ArcadeConversations") }
+    env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub"), TABLES: Cloudflare.DurableObject("GuestTable"), CONVERSATIONS: Cloudflare.DurableObject("ArcadeConversations"),
+      OPENINGS: Cloudflare.RateLimit("OPENINGS", { namespaceId: 8453001, simple: OPENINGS }) }
   })
   return { url: site.url }
 }))

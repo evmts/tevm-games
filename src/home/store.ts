@@ -107,6 +107,9 @@ const DEFAULT_DOWNLOAD = "/downloads/Tevm-Arcade-macOS-arm64.zip"
 
 const BASE_CHAINS: Readonly<Record<number, string>> = { 8453: "Base", 84532: "Base Sepolia" }
 
+/** While one of these actions runs, the store starts no other wallet action. */
+export const walletBusy = (action: WalletView["action"]): boolean => action !== "" && action !== "discover"
+
 const reasonOf = (cause: unknown, fallback: string): string =>
   cause instanceof Error && cause.message !== "" ? cause.message : typeof cause === "string" && cause !== "" ? cause : fallback
 
@@ -451,13 +454,15 @@ export class HomeStore {
     if (this.discovered) return
     this.discovered = true
     await this.walletCall("discover", (wallet) => wallet.discoverWallets())
+    // The module did not load, so no wallet was asked. Let the next visit try again.
+    if (this.walletModule === null) this.discovered = false
   }
 
   private async walletCall(action: WalletView["action"], run: (wallet: WalletModule) => unknown): Promise<void> {
     if (this.walletPhase !== "ready") await this.loadWallet()
     const wallet = this.walletModule
     if (wallet === null || this.disposed) return
-    if (this.walletAction !== "" && this.walletAction !== "discover") return
+    if (walletBusy(this.walletAction)) return
     this.walletAction = action
     this.walletFault = ""
     this.bump()

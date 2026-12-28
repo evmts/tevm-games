@@ -36,7 +36,7 @@ try {
  await save(page,"welcome")
  await proceed.click()
  await page.locator(".hm-app-name").first().waitFor()
- assert.equal(await page.locator(".hm-app-name").count(),22)
+ assert.equal(await page.locator(".hm-app-name").count(),23)
  assert.equal(await page.locator(".hm-app-name").filter({hasText:/^Explorer$/}).count(),1)
  await page.getByRole("button",{name:"Connect Second wallet"}).click()
  await page.getByText("0x0000000000000000000000000000000000000002",{exact:true}).first().waitFor()
@@ -50,7 +50,7 @@ try {
  await page.waitForFunction(()=>document.querySelectorAll(".hm-app-name").length===1)
  await search.fill("")
  const hrefs=await page.locator(".hm-app-name").evaluateAll(items=>items.map(item=>item.closest("a").getAttribute("href")))
- assert.equal(new Set(hrefs).size,22)
+ assert.equal(new Set(hrefs).size,23)
  for(const href of hrefs.filter(h=>h.startsWith("#/apps/"))){
    await page.goto(new URL(href,base).href)
    const outlet=page.locator("#hm-outlet")
@@ -74,5 +74,5 @@ try {
  assert.ok(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  await save(phone,"mobile")
  await mobile.close()
- console.log("Passed first run, 22 unique entries, explicit wallet choice, ETH/USDC balances, all utility routes, live Base explorer, a played move and mobile layout.")
+ console.log("Passed first run, 23 unique entries, explicit wallet choice, ETH/USDC balances, all utility routes, live Base explorer, a played move and mobile layout.")
 } finally {await browser.close()}

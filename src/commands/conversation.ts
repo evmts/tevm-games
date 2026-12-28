@@ -99,7 +99,7 @@ function pairing(id:string):{attachRef:string;expiresAt:number}|null{
 }
 function connectionCommand(reference:string){
   // The downloadable file is ordinary Node.js; it prompts for the locally installed agent.
-  return "curl -fsSLo base-arcade-agent.mjs https://games.tevm.sh/downloads/base-arcade-agent.mjs && echo '"+__ARCADE_COMPANION_SHA256__+"  base-arcade-agent.mjs' | shasum -a 256 -c - && node base-arcade-agent.mjs pair "+reference
+  return "curl -fsSLo base-arcade-agent.mjs https://games.tevm.sh/downloads/base-arcade-agent.mjs && echo '"+__ARCADE_COMPANION_SHA256__+" *base-arcade-agent.mjs' | shasum -a 256 -c - && node base-arcade-agent.mjs pair "+reference
 }
 async function register(auth:Identity){
   if(!auth.unregistered)return
@@ -118,19 +118,27 @@ async function sync(){
   }
   if(!navigator.onLine)return
   await register(auth)
+  // A refusal must not suppress replies to messages the server already has.
+  let postError=""
   for(const turn of waiting){
-    await request(route(auth,"/turns"),auth.owner,turn)
+    try { await request(route(auth,"/turns"),auth.owner,turn) }
+    catch(error) { postError=textOf(error);break }
     savePending(auth.id,pending(auth.id).filter(x=>x.id!==turn.id))
   }
   const data=await request<Remote>(route(auth),auth.owner)
+  // If a POST response was lost, prefer the server copy for display. Keep
+  // the outbox entry for an idempotent retry until the POST is acknowledged.
+  const received=new Set(data.turns.map(t=>t.id))
+  const queued=pending(auth.id).filter(t=>!received.has(t.id))
   const ref=pairing(auth.id)?.attachRef??""
   requestId=data.pairing?.requestId??""
   if(data.agent)localStorage.removeItem(attachKey(auth.id))
   publish({chatId:auth.id,phase:data.agent?"paired":requestId?"claimed":ref?"pairing":"unpaired",
     client:data.agent?.name??data.agent?.agentName??data.pairing?.agentName??"",reference:data.agent?"":ref,
-    attachCommand:ref&&!data.agent?connectionCommand(ref):"",error:"",
-    turns:data.turns.map(t=>({id:t.id,text:t.text,answer:t.reply?.text??"",status:t.reply?"answered":t.status??"pending",
-      actions:(t.reply?.actions??[]).flatMap(a=>{try{return [{...a,command:formatSlash(a.name,a.arguments)}]}catch{return []}})}))})
+    attachCommand:ref&&!data.agent?connectionCommand(ref):"",error:postError,
+    turns:[...data.turns.map(t=>({id:t.id,text:t.text,answer:t.reply?.text??"",status:t.reply?"answered":t.status??"pending",
+      actions:(t.reply?.actions??[]).flatMap(a=>{try{return [{...a,command:formatSlash(a.name,a.arguments)}]}catch{return []}})})),
+      ...queued.map(t=>({...t,answer:"",status:"queued",actions:[]}))]})
 }
 function schedule(){
   clearTimeout(timer)

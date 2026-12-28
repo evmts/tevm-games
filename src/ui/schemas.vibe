@@ -5,7 +5,7 @@
  */
 import type { ArcadeView, Intent } from "../state/types.ts"
 
-schema Game = "lines" | "takeaway"
+schema Game = "lines" | "takeaway" | "volley"
 const Route = Schema.Literals(["explore", "create", "play"])
 schema Load = "idle" | "loading" | "ready" | "failed"
 
@@ -28,7 +28,9 @@ export const IntentSchema = Schema.Struct({
     "leave-table",
     "load-endpoint",
     "copy-endpoint",
-    "dismiss-notice"
+    "dismiss-notice",
+    "open-guest", "visit-guest", "join-guest", "copy-invite", "share-invite", "rematch",
+    "show-move", "open-record", "save-record", "copy-record"
   ]),
   route: Schema.NullOr(Route),
   game: Schema.NullOr(Game),
@@ -37,7 +39,7 @@ export const IntentSchema = Schema.Struct({
 })
 
 schema CatalogSchema {
-  game: Game; name: string; rule: string; phase: Load; cells: ReadonlyArray<number>; total: number
+  game: Game; name: string; rule: string; phase: Load; cells: ReadonlyArray<number>; total: number; paid: boolean
 }
 
 const LobbySchema = Schema.Struct({
@@ -62,7 +64,7 @@ schema MoveSchema { seq: number; seat: number; label: string; status: "local" | 
 const TableSchema = Schema.Struct({
   agentConfig: Schema.NullOr(Schema.String),
   matchId: Schema.NullOr(Schema.String),
-  mode: Schema.Literals(["practice", "live"]),
+  mode: Schema.Literals(["practice", "live", "guest"]),
   game: Game,
   gameName: Schema.String,
   seat: Schema.NullOr(Schema.Number),
@@ -74,7 +76,18 @@ const TableSchema = Schema.Struct({
   options: Schema.Array(Schema.Number),
   moves: Schema.Array(MoveSchema),
   result: Schema.Number,
-  error: Schema.NullOr(Schema.String)
+  error: Schema.NullOr(Schema.String),
+  guest: Schema.NullOr(Schema.Struct({
+    role: Schema.Literals(["visitor", "player", "watcher", "record"]),
+    link: Schema.String,
+    copied: Schema.Boolean,
+    canShare: Schema.Boolean,
+    rematch: Schema.Literals(["none", "offer", "ready"]),
+    record: Schema.NullOr(Schema.String),
+    check: Schema.NullOr(Schema.String),
+    recordCopied: Schema.Boolean
+  })),
+  shown: Schema.NullOr(Schema.Number)
 })
 
 export const ArcadeViewSchema = Schema.Struct({
@@ -95,6 +108,8 @@ export const ArcadeViewSchema = Schema.Struct({
   }),
   confirm: Schema.NullOr(ConfirmSchema),
   table: Schema.NullOr(TableSchema),
+  guestTables: Schema.Array(Schema.Struct({ id: Schema.String, gameName: Schema.String, status: Schema.String })),
+  canInvite: Schema.Boolean,
   endpoint: Schema.Struct({
     phase: Load,
     url: Schema.NullOr(Schema.String),

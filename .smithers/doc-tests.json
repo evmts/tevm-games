@@ -1,0 +1,10 @@
+{
+  "README.md": [
+    "test/verification-cli.test.mjs",
+    "test/games-decoding-property.test.mjs",
+    "test/games.test.mjs"
+  ],
+  "verify/README.md": [
+    "test/verification-cli.test.mjs"
+  ]
+}

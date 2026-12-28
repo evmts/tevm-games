@@ -37,14 +37,14 @@ try{
  await page.getByRole("button",{name:"Connect an agent"}).click()
  const instructions=page.locator(".ac-attach")
  await instructions.waitFor()
- const setup=await instructions.textContent()
+ const setup=await instructions.innerText()
  const reference=setup.match(/\bar1_[a-zA-Z0-9_-]+/)?.[0]
  assert.ok(reference,"pairing reference")
  const connector=join(scratch,"base-arcade-agent.mjs")
  const file=await fetch(base+"/downloads/base-arcade-agent.mjs")
  assert.ok(file.ok)
  const bytes=Buffer.from(await file.arrayBuffer())
- const pin=setup.match(/([a-f0-9]{64}) {2}base-arcade-agent\.mjs/)?.[1]
+ const pin=setup.match(/([a-f0-9]{64}) \*base-arcade-agent\.mjs/)?.[1]
  assert.equal(createHash("sha256").update(bytes).digest("hex"),pin,"download must match the digest shown by the arcade")
  await writeFile(connector,bytes)
  const args=[connector,"pair",reference,"--agent",agent,"--store",join(scratch,"agent"),"--origin",base,"--name","Arcade test player"]

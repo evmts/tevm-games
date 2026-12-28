@@ -1,6 +1,6 @@
 import {BrowserHost} from "@effect/ui/html"
 import {Effect,Exit,Scope} from "effect"
-import {commandMatches,resolveCommandName,formatSlash,parseSlash,validateCommand,type ArcadeCommand,type CommandArgs} from "./registry.ts"
+import {commandMatches,resolveCommandName,searchEnter,formatSlash,parseSlash,validateCommand,type ArcadeCommand,type CommandArgs} from "./registry.ts"
 import {nativeArcade} from "../home/native.ts"
 import {Palette,Msg,initial,type Screen} from "./CommandView.vibe"
 import "./palette.css"
@@ -40,14 +40,13 @@ export async function mountCommands():Promise<()=>void> {
   let previous:HTMLElement|null=null, run=0, chat:typeof import("./conversation.ts")["arcadeChat"]|undefined
   let unsubscribe:(()=>void)|undefined
   let suggestions:{name:string;arguments:CommandArgs}[]=[]
-  let disposed=false,keyboardPick=false,moveTicket=""
+  let disposed=false,moveTicket="",sending=false
   const clearTicket=()=>{if(moveTicket){moveTicket="";void import("./execute.ts").then(x=>x.clearMoveReview())}}
   const draw=(patch:Partial<Screen>={})=>{screen={...screen,...patch};if(!disposed)ui.send(Msg.Changed({screen}))}
   const focus=(selector:string)=>requestAnimationFrame(()=>{if(dialog.open) dialog.querySelector<HTMLElement>(selector)?.focus()})
+  const searchTerm=(query:string)=>query.startsWith("/")?resolveCommandName(query.slice(1).split(/\s/)[0]??""):query
   const find=(query="",selected=0)=>{
-    const q=query.startsWith("/")?query.slice(1).split(/\s/)[0]??"":query
-    const resolved=query.startsWith("/")?resolveCommandName(q):q
-    const picks=commandMatches(resolved).filter(p=>!p.id.startsWith("native.")||nativeArcade)
+    const picks=commandMatches(searchTerm(query)).filter(p=>!p.id.startsWith("native.")||nativeArcade)
     draw({tab:"find",query,connected:navigator.onLine,picks,selected:Math.min(selected,Math.max(picks.length-1,0)),error:"",busy:false})
   }
   const open=()=>{
@@ -110,16 +109,14 @@ export async function mountCommands():Promise<()=>void> {
   const onInput=(event:Event)=>{
     const el=event.target
     if(!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement))return
-    if(el.id==="arcade-command-search" && event.type==="input" && screen.tab==="find") {keyboardPick=false;find(el.value)}
+    if(el.id==="arcade-command-search" && event.type==="input" && screen.tab==="find") find(el.value)
     if(el.dataset.field) args[el.dataset.field]=el.value
   }
-  const pickSearch=()=>{
-    if(screen.query.startsWith("/") && (/\s/.test(screen.query.trim()) || screen.picks.some(p=>p.id===resolveCommandName(screen.query.slice(1))))) {
-      const parsed=parseSlash(screen.query);setCommand(parsed.name,parsed.arguments)
-    }else if(!screen.query.startsWith("/") && screen.query.trim() && !keyboardPick &&
-      !screen.picks.some(p=>p.label.toLowerCase()===screen.query.trim().toLowerCase() || p.id===screen.query.trim().toLowerCase())) {
-      void showChat(screen.query)
-    }else if(screen.picks[screen.selected]) setCommand(screen.picks[screen.selected]!.id)
+  const pickSearch=(picked?:string)=>{
+    if(picked && (!screen.query.startsWith("/") || searchTerm(screen.query)!==picked)) return setCommand(picked)
+    const enter=searchEnter(screen.query,screen.picks,screen.selected)
+    if(enter.kind==="command") setCommand(enter.id,enter.args)
+    else if(enter.kind==="ask") void showChat(enter.text)
   }
   const onKey=(event:KeyboardEvent)=>{
     if(event.isComposing || event.repeat)return
@@ -132,7 +129,7 @@ export async function mountCommands():Promise<()=>void> {
     if(["ArrowDown","ArrowUp","Home","End"].includes(event.key)) {
       event.preventDefault()
       const n=screen.picks.length
-      if(n){keyboardPick=true;const next=event.key==="Home"?0:event.key==="End"?n-1:(screen.selected+(event.key==="ArrowDown"?1:-1)+n)%n
+      if(n){const next=event.key==="Home"?0:event.key==="End"?n-1:(screen.selected+(event.key==="ArrowDown"?1:-1)+n)%n
         draw({selected:next});requestAnimationFrame(()=>dialog.querySelector("#ac-option-"+next)?.scrollIntoView({block:"nearest"}))}
     }
     if(event.key==="Enter"){event.preventDefault();try{pickSearch()}catch(e){fail(e)}}
@@ -142,7 +139,7 @@ export async function mountCommands():Promise<()=>void> {
     const target=event.target instanceof Element?event.target.closest<HTMLElement>("[data-ac],[data-pick],[data-cancel],[data-suggestion]"):null
     if(!target)return
     try {
-      if(target.dataset.pick) return setCommand(target.dataset.pick)
+      if(target.dataset.pick) return pickSearch(target.dataset.pick)
       if(target.dataset.suggestion!==undefined) {const action=suggestions[Number(target.dataset.suggestion)];if(action) setCommand(action.name,action.arguments);return}
       if(target.dataset.cancel) {await chat?.cancel(target.dataset.cancel);return}
       switch(target.dataset.ac) {
@@ -177,10 +174,17 @@ export async function mountCommands():Promise<()=>void> {
           for(const f of current?.fields??[]) args[f.key]=String(data.get(f.key)??"")
           await execute();break
         case "send":{
-          const message=String(data.get("message")??"").trim()
-          if(!message) return
+          const field=form.elements.namedItem("message")
+          if(sending || !(field instanceof HTMLTextAreaElement)) return
+          const draft=field.value
+          if(!draft.trim()) return
           if(!chat) throw new Error("Open the conversation first.")
-          await chat.send(message);form.reset();break
+          sending=true
+          try {
+            await chat.send(draft.trim())
+            if(field.value===draft) field.value=""
+          }finally{sending=false}
+          break
         }
         case "approve":{
           const code=String(data.get("code")??"");if(!/^\d{6}$/.test(code)) throw new Error("Enter the six digits displayed by your agent.")

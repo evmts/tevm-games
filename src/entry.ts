@@ -35,15 +35,21 @@ try {
     installStore(store)
     root.replaceChildren()
     watchStages(root)
-    const practice = location.hash.match(/^#\/games\/(lines|takeaway)$/)?.[1]
-    const opening = store.start()
+    const practice = location.hash.match(/^#\/games\/(lines|takeaway|volley)$/)?.[1]
+    const guest = () => location.hash.match(/^#\/games\/(t|r)\/([A-Za-z0-9_-]+)$/)
+    const openGuest = (route: RegExpMatchArray | null) => {
+      if (route) store.dispatch({ ...SYNC, kind: route[1] === "t" ? "visit-guest" : "open-record", lobbyId: route[2]! })
+    }
+    const opening = store.start(guest() === null)
+    openGuest(guest())
     const section=location.hash.match(/^#\/games\/(create|play)$/)?.[1]
     if (section==="create" || section==="play") store.dispatch({...SYNC,kind:"navigate",route:section})
     window.addEventListener("hashchange",()=>{
       const next=location.hash.match(/^#\/games\/(create|play)$/)?.[1]
       if(next==="create"||next==="play") store.dispatch({...SYNC,kind:"navigate",route:next})
+      openGuest(guest())
     })
-    if (practice === "lines" || practice === "takeaway") {
+    if (practice === "lines" || practice === "takeaway" || practice === "volley") {
       history.replaceState(history.state,"","#/games")
       const current=store.snapshot().table
       if (current?.game !== practice || current.mode !== "practice") {

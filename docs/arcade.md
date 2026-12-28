@@ -1,6 +1,6 @@
 # Base Arcade
 
-Base Arcade has 20 utilities and two local-first games. Choose **Continue on web** to browse. Public lookups need a network connection to Base. Practice games work offline after the web app caches them. The Mac app bundles its games.
+Base Arcade has 20 utilities and three local-first games. Choose **Continue on web** to browse. Public lookups need a network connection to Base. Practice games work offline after the web app caches them. The Mac app bundles its games.
 
 ## Catalog
 
@@ -14,7 +14,15 @@ Base Arcade has 20 utilities and two local-first games. Choose **Continue on web
 | Swap, Liquidity | Compare live Uniswap v3 pool quotes, prices and holdings. Uniswap’s interface handles the swap or liquidity position. |
 | Lend, Borrow | Inspect Aave v3 supply and borrow rates, collateral, debt and health factor. Continue in Aave to change a position. |
 | Bridge, Buy | Identify native bridge routes or get funding details for a Base address. Transfers and purchases take place with the selected external provider. |
-| Lines, Takeaway | Play locally or join a configured paid lobby. The browser and hub replay each signed move in the same wasmi interpreter. See [game creation and channels](../README.md#create-a-game). |
+| Volley, Lines, Takeaway | Play a friend from a link, for free, or practice alone. See [free tables](free-tables.md). Lines and Takeaway can also join a configured paid lobby. The browser and hub replay each signed move in the same wasmi interpreter. See [game creation](../README.md#create-a-game) and [channels](../README.md#play-over-a-channel). |
+
+## Reconnecting to a paid table
+
+This section covers paid seats. A free table saves a signed move and sends it when the connection returns. See [free tables](free-tables.md#dropped-connections).
+
+When you reopen a saved table, the browser can show the last confirmed moves while it reconnects. If the first connection fails, the browser retries after one second and doubles the wait up to 30 seconds. Leaving the table stops retries. A successful replay clears the connection warning even if nobody has moved. Reconnecting never requests a wallet signature.
+
+The browser saves a move when you sign it, before the hub receives it. If the hub does not answer, the move stays on the board and the browser sends the same signature again, including after a reload. In an authored game, submit the same move again. You cannot sign a different move for that turn. If another device played the turn first, the board shows that move and the page tells you that yours was not used. [How moves are decided](sync.md)
 
 ## Wallets and verification
 

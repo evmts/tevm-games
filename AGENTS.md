@@ -9,7 +9,7 @@ Maintainer and autonomous agent guide for Base Arcade (`tevm-games`).
 
 ## Critical Byte-Pin: Zig 0.16.0 & `generated/games.json`
 
-- Every game's deterministic rules live in Zig (`games/lines.zig`, `games/takeaway.zig`, `games/abi.zig`) and compile to standalone WebAssembly modules committed in [`generated/games.json`](generated/games.json).
+- Every game's deterministic rules live in Zig (`games/lines.zig`, `games/takeaway.zig`, `games/volley.zig`, `games/abi.zig`) and compile to standalone WebAssembly modules committed in [`generated/games.json`](generated/games.json).
 - Each game is identified on-chain and in the lobby by the **Keccak-256 hash of its compiled WASM bytes**.
 - **Zig `0.16.0` is strictly pinned** (matching [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Never regenerate [`generated/games.json`](generated/games.json) with Zig `0.15.x` or `0.17.x`—compiler codegen differences change the Keccak-256 hashes and invalidate existing game anchors and tests (`test/games.test.mjs`).
 - Do not modify `games/*.zig` or `generated/games.json` unless you intentionally compile with Zig `0.16.0` and update all dependent hashes/proofs.
@@ -20,7 +20,7 @@ Maintainer and autonomous agent guide for Base Arcade (`tevm-games`).
 - **Pinned `wasmi` Runtime (`runtime/`)**: [`runtime/wasmi.wasm`](runtime/wasmi.wasm) + [`runtime/host.mjs`](runtime/host.mjs) execute every game call inside a fresh, fuel-limited `wasmi` instance. Browser, Cloudflare Worker (`worker/`), Node agent (`agent/`), and SP1 ZK guest (`prover/`) all execute identical semantics.
 - **Visual Board (`renderer/`)**: Zig + raylib board consuming replayed state at arbitrary frame rate; the signed event log alone determines outcomes.
 - **Application & Protocol Stack**: VibeLang + Effect UI shell (`src/`), channel replay protocol (`channel/Rules.vibe`), Base network integration (`network/` via `@tevm/effect` and `voltaire-effect`), native Apple-silicon ZEVM fork simulation (`native/`), and contributor/CI durable flows under `.smithers/` ([Smithers](https://smithers.sh)).
-- **Documentation Surfaces**: Keep [`README.md`](README.md), [`docs/arcade.md`](docs/arcade.md), [`docs/utilities.md`](docs/utilities.md), [`docs/command-k.md`](docs/command-k.md), [`docs/integrity.md`](docs/integrity.md), and [`native/README.md`](native/README.md) in sync with code and verified links.
+- **Documentation Surfaces**: Keep [`README.md`](README.md), [`docs/arcade.md`](docs/arcade.md), [`docs/utilities.md`](docs/utilities.md), [`docs/command-k.md`](docs/command-k.md), [`docs/integrity.md`](docs/integrity.md), [`docs/sync.md`](docs/sync.md), and [`native/README.md`](native/README.md) in sync with code and verified links.
 
 ## Foundry Contracts & Stateful Invariants (`contracts/`)
 
@@ -65,7 +65,7 @@ python3 verify/smt/run_smt_suite.py --self-test
 # MEMORY.md zero-drift audit
 bun run verify:audit
 
-# Every state, seat and move of both games, natively with Zig 0.16.0 safety checks on
+# Every state of Lines and Takeaway, and Volley against a second model, natively with Zig 0.16.0 safety checks on
 bun run test:zig
 
 # Tick, playout and replay benchmarks (median/p95/p99/IQR, wasmi and V8 interleaved, 0-tolerance parity gate)

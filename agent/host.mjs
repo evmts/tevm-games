@@ -9,7 +9,7 @@ import { mkdir, open, readFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { extname, isAbsolute, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { Effect, Layer, Logger, ManagedRuntime } from "effect"
+import { Effect, Exit, Layer, Logger, ManagedRuntime, Option } from "effect"
 import { publishGame } from "../network/agent.vibe"
 import { MAX_SINGLE_TX_GAME_BYTES } from "../network/abi.ts"
 import { parseWire } from "../network/wire.vibe"
@@ -78,8 +78,10 @@ Build it:
 
 Register it from an app connection with
   await ctx.call("games/create", {name, description, path: "/absolute/path/game.wasm"})
-or pass the module as lower-case hex in "runtime" instead of "path". The call returns the game ID. The same module
-always has the same ID. Then play it with practice/observe and practice/play; moves are lower-case hex bytes.
+or pass the module in "runtime" instead of "path", as "0x" followed by lower-case hex. The call returns the game ID.
+The same module always has the same ID. Then read the table with practice/observe and play it with practice/play. A
+move is also "0x" followed by lower-case hex, two digits per byte. To take 3 pieces as the opening move:
+  await ctx.call("practice/play", {game, table: "local", turn: 0, seat: 0, move: "0x03"})
 Add "--game=<id>" to the MCP server arguments for a connection that can only see and play that one game.
 
 A game may carry its own board. The board is a second module, the view, stored inside game.wasm in the custom
@@ -160,7 +162,10 @@ export async function openHost(directory, scope) {
   }
   const keccak = bytes => vm.runPromise(Effect.flatMap(AbiCodec, codec => codec.keccak256(bytes)))
   const save = async ({ name, description, runtime }) => {
-    if (!name.trim() || name.length > 80 || description.length > 500 || !/^0x(?:[0-9a-f]{2})+$/.test(runtime) ||
+    if (!/^0x(?:[0-9a-f]{2})*$/.test(runtime)) {
+      throw new Error('The module in runtime must be "0x" followed by lower-case hex, two digits per byte.')
+    }
+    if (!name.trim() || name.length > 80 || description.length > 500 ||
       !runtime.startsWith(WASM_MAGIC) || runtime.length > 2 + 2 * MAX_MODULE) {
       throw new Error("Provide a name, a short description and a game module of at most " + MAX_MODULE + " bytes.")
     }
@@ -194,8 +199,11 @@ export async function openHost(directory, scope) {
   const append = async input => {
     const { game, table, turn, seat, move } = input
     const row = await gameOf(game)
+    if (typeof move !== "string" || !/^0x(?:[0-9a-f]{2})+$/.test(move)) {
+      throw new Error('Invalid move. A move must be "0x" followed by lower-case hex, two digits per byte.')
+    }
     if (!Number.isSafeInteger(turn) || turn < 0 || turn >= 1024 || (seat !== 0 && seat !== 1) ||
-      typeof move !== "string" || !/^0x(?:[0-9a-f]{2})+$/.test(move) || move.length > 2 + 2 * MAX_MOVE) throw new Error("Invalid move.")
+      move.length > 2 + 2 * MAX_MOVE) throw new Error("Invalid move.")
     const current = await readTable(game, table)
     const prior = db.prepare("SELECT seat,data FROM moves WHERE game=? AND tbl=? AND turn=?")
     const existing = prior.get(game, table, turn)
@@ -212,7 +220,7 @@ export async function openHost(directory, scope) {
     if (typeof input.runtime === "string") return input.runtime
     const path = input.path
     if (typeof path !== "string" || !isAbsolute(path) || extname(path) !== ".wasm") {
-      throw new Error("Provide the module as hex in runtime, or the absolute path of a .wasm file in path.")
+      throw new Error("Provide the module as 0x-prefixed hex in runtime, or the absolute path of a .wasm file in path.")
     }
     // Validate and read the same descriptor. Bound the read even if a build
     // changes its output file after inspection.
@@ -251,6 +259,18 @@ export async function openHost(directory, scope) {
   const host = ManagedRuntime.make(NodeRuntime.layerHost({
     filename: join(directory, "runs.sqlite"), workspaceRoot: workspace, owner: { hostId: hostname() }, signals: []
   }, register).pipe(Layer.provideMerge(Layer.succeed(Logger.LogToStderr, true))))
+  // Equal calls share one durable run: a repeat joins a run in progress and gets the answer of a completed one.
+  // A failure is no answer. The journal replays it under its ID for good, so the next equal call starts a new
+  // attempt under the next ID. The first attempt keeps the plain digest, which is the ID in existing journals.
+  const durable = (flow, payload, ...key) => host.runPromise(Effect.gen(function* () {
+    for (let attempt = 0; ; attempt++) {
+      const executionId = attempt === 0 ? digest(...key) : digest(...key, attempt)
+      const settled = yield* flow.poll(executionId).pipe(
+        Effect.catchTag("@smthrs/flow/FlowExecutionNotFound", () => Effect.succeedNone))
+      const failed = Option.isSome(settled) && settled.value._tag === "Complete" && Exit.isFailure(settled.value.exit)
+      if (!failed) return yield* flow.execute(payload, { executionId })
+    }
+  }))
   const interpreter = await Effect.runPromise(QuickJsRunner.make({ steps: 2048 }))
   async function call(name, input) {
     switch (name) {
@@ -268,7 +288,7 @@ export async function openHost(directory, scope) {
         const { name, description } = input
         if (typeof name !== "string" || typeof description !== "string") throw new Error("Invalid game.")
         const runtime = await moduleHex(input)
-        return host.runPromise(createGame.execute({ name, description, runtime }, { executionId: digest("create", name, description, runtime) }))
+        return durable(createGame, { name, description, runtime }, "create", name, description, runtime)
       }
       case "game/rules": return gameOf(input.game)
       case "game/deployment": {
@@ -291,18 +311,18 @@ export async function openHost(directory, scope) {
         if (name === "match/prove") {
           const {head} = await live.witness(input.game,input.matchId)
           const payload = {game:input.game,matchId:input.matchId,head}
-          return host.runPromise(proveGame.execute(payload,{executionId:digest("prove",payload)}))
+          return durable(proveGame,payload,"prove",payload)
         }
         if (name === "match/settlement") return live.settlement(input.game,input.matchId,input.proof ?? "0x")
         const event = await vm.runPromise(parseWire(input.event))
         const payload = {game:input.game,matchId:input.matchId,event:JSON.stringify(event)}
-        return host.runPromise(submitMove.execute(payload,{executionId:digest("submit",payload)}))
+        return durable(submitMove,payload,"submit",payload)
       }
       case "practice/observe": return readTable(input.game, input.table)
       case "practice/play": {
         await gameOf(input.game)
         const { game, table, turn, seat, move } = input
-        return host.runPromise(playGame.execute({ game, table, turn, seat, move }, { executionId: digest("play",game,table,turn,seat,move) }))
+        return durable(playGame, { game, table, turn, seat, move }, "play", game, table, turn, seat, move)
       }
       default: throw new Error("Unknown capability.")
     }

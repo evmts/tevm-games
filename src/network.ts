@@ -1,9 +1,11 @@
+import { subscribeLive } from "./subscribeLive.ts"
 import { Effect, ManagedRuntime } from "effect"
 import { gameWallet } from "./wallet/browser.ts"
 import { connectNetwork, makeClient, type NetworkClient } from "../network/client.vibe"
 import { parseConfig, type NetworkConfig } from "../network/config.vibe"
 import { chainLayer, ZERO_ADDRESS } from "../network/lobby.vibe"
 import { fetchRelay } from "../network/platform.ts"
+import { storedOutbox } from "../network/outbox.ts"
 import { replayArchive, type ArchivedMatch } from "../channel/Journal.vibe"
 import { gameRules, ruleRuntime, browserChainPlatform } from "./engine.ts"
 import type { ArcadePort } from "./port.ts"
@@ -11,6 +13,10 @@ import type { ArcadePort } from "./port.ts"
 export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
   const platform = browserChainPlatform
   const relay = fetchRelay(import.meta.env.VITE_RELAY_URL || "/api")
+  const outbox = storedOutbox({
+    get: key => localStorage.getItem(key),
+    set: (key, value) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value)
+  })
   let settings: Promise<NetworkConfig> | undefined
   function config() {
     return settings ??= (async () => {
@@ -33,7 +39,7 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
     const cfg = await config()
     const wallet = await gameWallet(interactive)
     if (!wallet) throw new Error("Connect a Base wallet to play.")
-    return connectNetwork({ config: cfg, wallet, platform, relay, interactive: false })
+    return connectNetwork({ config: cfg, wallet, platform, relay, interactive: false, outbox })
   }
   function player(interactive = true) {
     if (connected) return connected
@@ -74,21 +80,19 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
         let stop: (() => void) | undefined
         const key = "arcade.channel.v1." + id
         const resume = async () => {
-          const raw = localStorage.getItem(key)
-          if (raw) {
-            try {
+          try {
+            const raw = localStorage.getItem(key)
+            if (raw) {
               const { archive, game } = JSON.parse(raw) as {archive: ArchivedMatch; game: keyof typeof gameRules}
               const cached = await ruleRuntime.runPromise(replayArchive(id, archive, gameRules[game]))
               if (!cancelled) stream(cached)
-            } catch { /* A damaged cache is replaced by the confirmed stream. */ }
-          }
+            }
+          } catch { /* A damaged or inaccessible cache does not block live updates. */ }
           if (cancelled) return
-          const client = await player(false)
-          if (cancelled) return
-          stop = client.matches.watch(id, live => {
+          stop = subscribeLive(async () => (await player(false)).matches, id, live => {
             if (live.opening) {
-              const grant = localStorage.getItem("arcade.seat")
               try {
+                const grant = localStorage.getItem("arcade.seat")
                 const seat = grant && JSON.parse(grant)
                 if (seat?.matchId === id && seat.game in gameRules) {
                   localStorage.setItem(key, JSON.stringify({game:seat.game, archive:{

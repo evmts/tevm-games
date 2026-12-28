@@ -1,0 +1,100 @@
+// The real store over real free tables: only the browser is replaced.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { openGuestTables } from "../agent/guest.mjs"
+import { ArcadeStore } from "../src/state/store.ts"
+import { device, engine } from "./support/guests.mjs"
+
+const SYNC = { lobbyId: "", action: "", game: "volley", route: "games", move: 0, theme: "system" }
+
+async function arcade(handle, storage = new Map()) {
+  const player = device(handle)
+  const seen = []
+  const store = new ArcadeStore({
+    agent: { games: async () => [], endpoint: async () => null },
+    lobbies: { list: async () => [] },
+    engine: {
+      initial: engine.initial, result: engine.result,
+      step: async (...call) => { try { return { ok: true, ...await engine.step(...call) } } catch { return { ok: false, reason: "illegal" } } }
+    },
+    matches: { watch: () => () => {}, submit: async () => { throw new Error("no live tables here") } },
+    guests: player.port
+  }, {
+    readStorage: key => storage.get(key) ?? null,
+    writeStorage: (key, value) => { value === null ? storage.delete(key) : storage.set(key, value) },
+    applyTheme() {}, showTable: id => seen.push(id), origin: "https://arcade.test/"
+  })
+  const until = async check => {
+    for (let tries = 0; tries < 300; tries++) {
+      const view = store.snapshot()
+      if (check(view)) return view
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.fail("not reached: " + check + " in " + JSON.stringify({ notice: store.snapshot().notice, table: store.snapshot().table }))
+  }
+  return { store, storage, player, until, seen, send: intent => store.dispatch({ ...SYNC, ...intent }) }
+}
+
+test("practice survives an invitation, a record and a reload", async t => {
+  const tables = await openGuestTables(null)
+  t.after(() => tables.close())
+  const ana = await arcade(tables.handle), ben = await arcade(tables.handle)
+  await ana.store.start()
+  await ben.store.start()
+  ana.send({ kind: "open-guest", game: "volley", move: 0 })
+  const invited = await ana.until(view => view.table?.phase === "waiting")
+  const id = invited.table.guest.link.split("/").at(-1)
+
+  ben.send({ kind: "start-practice", game: "takeaway" })
+  await ben.until(view => view.table?.phase === "playing")
+  ben.send({ kind: "play-move", move: 3 })
+  await ben.until(view => view.table?.moves.length === 1)
+  const saved = ben.storage.get("arcade.practice.v1")
+  assert.ok(saved)
+  ben.send({ kind: "visit-guest", lobbyId: id })
+  await ben.until(view => view.table?.guest?.role === "visitor")
+  assert.equal(ben.storage.get("arcade.practice.v1"), saved)
+  ben.send({ kind: "join-guest" })
+  await ben.until(view => view.table?.guest?.role === "player" && view.table.phase === "playing")
+  ben.send({ kind: "leave-table" })
+  await ben.until(view => view.table === null)
+  assert.equal(ben.storage.get("arcade.practice.v1"), saved)
+  ana.send({ kind: "leave-table" })
+
+  const again = await arcade(tables.handle, ben.storage)
+  await again.store.start()
+  assert.equal((await again.until(view => view.table?.phase === "playing")).table.game, "takeaway")
+  // Leaving practice itself still clears it.
+  again.send({ kind: "leave-table" })
+  assert.equal(ben.storage.has("arcade.practice.v1"), false)
+})
+
+test("a watcher has no moves to press and a damaged record says so", async t => {
+  const tables = await openGuestTables(null)
+  t.after(() => tables.close())
+  const people = await Promise.all([1, 2, 3].map(() => arcade(tables.handle)))
+  const [ana, ben, eve] = people
+  t.after(() => { for (const one of people) one.send({ kind: "leave-table" }) })
+  ana.send({ kind: "open-guest", game: "volley", move: 0 })
+  const id = (await ana.until(view => view.table?.phase === "waiting")).table.guest.link.split("/").at(-1)
+  ben.send({ kind: "visit-guest", lobbyId: id })
+  await ben.until(view => view.table?.guest?.role === "visitor")
+  ben.send({ kind: "join-guest" })
+  await ana.until(view => view.table?.options.length === 25)
+  eve.send({ kind: "visit-guest", lobbyId: id })
+  const watching = await eve.until(view => view.table?.phase === "playing")
+  assert.equal(watching.table.guest.role, "watcher")
+  assert.deepEqual(watching.table.options, [])
+  eve.send({ kind: "play-move", move: 0 })
+  ana.send({ kind: "play-move", move: 2 })
+  const reply = await ben.until(view => view.table?.moves.length === 1)
+  assert.deepEqual(reply.table.options, [10, 11, 12, 13, 14])
+  assert.equal((await eve.until(view => view.table?.moves.length === 1)).table.moves[0].seat, 0)
+
+  const record = (await ana.until(view => view.table?.moves[0]?.status === "confirmed")).table.guest.record
+  const code = record.split("/").at(-1)
+  eve.send({ kind: "open-record", lobbyId: code })
+  assert.equal((await eve.until(view => view.table?.guest?.role === "record")).table.shown, 0)
+  eve.send({ kind: "open-record", lobbyId: code.slice(0, -3) + "AAA" })
+  assert.match((await eve.until(view => view.notice !== null)).notice, /does not replay/)
+})

@@ -40,3 +40,17 @@ test("two independent clients accept a signed transcript only for its Base openi
     assert.deepEqual(recovered, frame)
   }).pipe(Effect.provide(host)))
 })
+
+test("opening rejects a rules hash that does not match the supplied bytecode", async () => {
+  const opening = {
+    chainId: 84532,
+    lobby: "0x" + "12".repeat(20),
+    seats: ["0x" + "34".repeat(20), "0x" + "56".repeat(20)],
+    openingHash: "0x" + "ab".repeat(32),
+    rulesHash: "0x" + "00".repeat(32)
+  }
+  const error = await Effect.runPromise(
+    Effect.flip(openChannel(opening, lines)).pipe(Effect.provide(host))
+  )
+  assert.equal(error.reason, "rules bytecode mismatch")
+})

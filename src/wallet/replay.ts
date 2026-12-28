@@ -10,7 +10,8 @@ function run(request:ReplayRequest,signal?:AbortSignal):Promise<ReplayResult> {
     const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener("abort",abort);worker.terminate()}
     const fail=(message:string)=>{cleanup();reject(new Error(message))}
     const abort=()=>fail("Replay cancelled.")
-    const timer=setTimeout(()=>fail("Local replay timed out while reading Base state."),request.kind==="preview"?25000:45000)
+    // A transaction deep in a block can need 500 reads, at 12 a second. The reader can leave at any time.
+    const timer=setTimeout(()=>fail("Local replay timed out while reading Base state."),request.kind==="preview"?25000:120000)
     signal?.addEventListener("abort",abort,{once:true})
     worker.onerror=()=>fail("The local Tevm replay engine could not start.")
     worker.onmessage=({data})=>{cleanup();if(data.ok)resolve(data.value);else reject(new Error(data.message))}

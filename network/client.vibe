@@ -20,7 +20,8 @@ import {
   type MatchesPort, type MatchStream, type Quote, type Seat, type SeatGrant, type SignedEvent
 } from "./refs.vibe"
 import type { AuthoredSeat, OwnedSeat, WalletTables } from "../src/port.ts"
-import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse } from "./wire.vibe"
+import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
+import { memoryOutbox, type Outbox } from "./outbox.ts"
 
 /** How the client reaches the hub. `fetchRelay(url)` in platform.ts is the HTTP one. */
 export type RelayLink = (request: RelayRequest) => Promise<RelayResponse>
@@ -75,11 +76,17 @@ effect function notify(call: () => void) {
  * and when the opening is verified.
  */
 export function makeClient(
-  config: NetworkConfig, account: Address, relay: RelayLink, catalog: Catalog = makeCatalog(config)
+  config: NetworkConfig, account: Address, relay: RelayLink, catalog: Catalog = makeCatalog(config),
+  outbox: Outbox = memoryOutbox()
 ) {
   const watch = makeLobbyWatch(config)
   const quotes = new Map<string, Pending>()
   const sessions = new Map<string, Live>()
+  const signed = {
+    read: (matchId: string) => sync(() => outbox.read(matchId)),
+    save: (matchId: string, event: WireEvent) => sync(() => outbox.save(matchId, event)),
+    clear: (matchId: string) => sync(() => outbox.clear(matchId))
+  }
   let proof: ProofMode = Proof.TrustMeBro
   let issued = 0
 
@@ -354,12 +361,67 @@ export function makeClient(
     }
   }
 
+  // The move this account signed for the next turn, if the hub does not have it yet. What the
+  // browser saved is untrusted: it must still be a legal move, signed by this account's seat.
+  effect function waitingMove(matchId: string, live: Live) {
+    const saved = try signed.read(matchId)
+    if (saved === null) return null
+    const { opening, rules } = live.opened
+    const frame = live.frame
+    const event = parseWire(saved) catch () => null
+    // Two accounts can share a browser. Leave the other account's move for that account to send.
+    if (event !== null && event.seat !== opening.seats.indexOf(account)) return null
+    effect function check(move: WireEvent) {
+      try accept(opening, rules, frame, moveOf(move), signatureOf(move.signature))
+      return move
+    }
+    const checked = event === null ? null : check(event) catch () => null
+    // Decided or damaged. The verified stream already says who holds the turn.
+    if (checked === null && live.frame === frame) try signed.clear(matchId)
+    return checked
+  }
+
+  // Post one signed event. Only an answer decides it: a request that failed may still have arrived.
+  effect function deliver(matchId: string, live: Live, event: WireEvent) {
+    const unanswered = fail("undelivered", "Your signed move is saved. It is sent again until the hub answers.")
+    const response = try mapError(send({
+      method: "POST", path: `/matches/${matchId}/events`, body: try stringifyJson(event)
+    }), () => unanswered)
+    if (response.status === 200) {
+      try signed.clear(matchId)
+      return
+    }
+    if (response.status >= 500 || response.status === 408 || response.status === 429) throw unanswered
+    if (response.status === 409) {
+      // Read which move holds the turn. It may be this one, from an earlier attempt.
+      try mapError(pull(matchId, live), () => unanswered)
+      const holder = live.events[event.turn - 1]
+      if (holder === undefined) throw unanswered
+      try signed.clear(matchId)
+      if (holder.seat === event.seat && holder.moveData === event.data) return
+      throw fail("conflict", "Another move already holds this turn.")
+    }
+    try signed.clear(matchId)
+    try refuse(response)
+  }
+
   effect function stream(matchId: string) {
     const live = try sessionOf(matchId)
-    if (live !== null) try pull(matchId, live)
+    let waiting: WireEvent | null = null
+    if (live !== null) {
+      try pull(matchId, live)
+      const unsent = try waitingMove(matchId, live)
+      if (unsent !== null) {
+        // The stream below is still true when this fails, and it carries the waiting move.
+        deliver(matchId, live, unsent) catch () => undefined
+        pull(matchId, live) catch () => undefined
+        waiting = try waitingMove(matchId, live)
+      }
+    }
     const current: MatchStream = {
       matchId, opponentSeated: live !== null, events: live === null ? [] : [...live.events],
-      ...(live === null ? {} : {opening: live.opened.opening})
+      ...(live === null ? {} : {opening: live.opened.opening}),
+      outbox: waiting === null ? null : { seq: waiting.turn - 1, seat: waiting.seat, moveData: waiting.data }
     }
     return current
   }
@@ -367,6 +429,10 @@ export function makeClient(
   /**
    * Sign and submit one move. The wallet opens once, for `eth_signTypedData_v4`, because
    * Channel.accept only honours signatures of the account that holds the seat on Base.
+   *
+   * Fails with "undelivered" when the hub did not answer. The move is then signed and saved, may
+   * already be recorded, and is sent again by `stream`. Submitting it again does not open the
+   * wallet. Fails with "signed" for a different move while the first one is undecided.
    */
   effect function submit(input: {
     readonly matchId: string; readonly seq: number; readonly seat: Seat; readonly moveData: Hex
@@ -379,18 +445,24 @@ export function makeClient(
     if (opening.seats[input.seat] !== account) throw fail("move", `Seat ${input.seat} belongs to another account.`)
     if (input.seq !== frame.turn) throw fail("move", `Event ${input.seq} is stale. The stream is at event ${frame.turn}.`)
 
-    const { move } = try propose(rules, frame, input.seat, input.moveData.toLowerCase() as Hex)
+    const data = input.moveData.toLowerCase() as Hex
+    const waiting = try waitingMove(input.matchId, live)
+    if (waiting !== null) {
+      if (waiting.data !== data) throw fail("signed", "You already signed another move for this turn. It is still being sent.")
+      return try deliver(input.matchId, live, waiting)
+    }
+    const { move } = try propose(rules, frame, input.seat, data)
     const statement = moveMessage(opening, move)
     const payload = try stringifyJson({ ...statement, types: { EIP712Domain: DOMAIN_TYPE, ...statement.types } })
     const signature = try wallet<string>("eth_signTypedData_v4", [account, payload])
     const event = try parseWire({ ...move, signature })
     // Catches a wallet that signed with a different account before the relay sees it.
     try accept(opening, rules, frame, moveOf(event), signatureOf(event.signature))
-
-    const response = try send({
-      method: "POST", path: `/matches/${input.matchId}/events`, body: try stringifyJson(event)
-    })
-    if (response.status !== 200) try refuse(response)
+    // While the wallet was open, another tab may have signed for this turn. The first one stands.
+    const rival = try waitingMove(input.matchId, live)
+    if (rival !== null && rival.data !== data) throw fail("signed", "Another tab already signed a move for this turn.")
+    try signed.save(input.matchId, event)
+    try deliver(input.matchId, live, event)
   }
 
   return { proofs, selectProof, quote, create, join, list, seats, recover, refund, withdraw, stream, submit }
@@ -414,6 +486,8 @@ export interface NetworkOptions {
    */
   readonly builtins?: Builtins
   readonly interactive?: boolean
+  /** Where signed moves wait for the hub. Defaults to memory, which a reload forgets. */
+  readonly outbox?: Outbox
 }
 
 export interface NetworkClient {
@@ -447,7 +521,7 @@ export async function connectNetwork(options: NetworkOptions): Promise<NetworkCl
     }
     return first.toLowerCase() as Address
   }, describe)).catch(async error => { await runtime.dispose(); throw error })
-  const client = makeClient(config, account, options.relay, catalog)
+  const client = makeClient(config, account, options.relay, catalog, options.outbox)
 
   const lobbies: LobbiesPort = {
     recover: pending => runtime.runPromise(mapError(client.recover(pending),describe)),
@@ -475,6 +549,9 @@ export async function connectNetwork(options: NetworkOptions): Promise<NetworkCl
       effect function poll() {
         while (open) {
           const pause = tick() catch effect (cause) => {
+            // The first successful poll after an outage signals recovery even
+            // if the table has not changed since the last delivery.
+            delivered = -2
             if (open) try notify(() => onError(describe(cause)))
             return 4000
           }

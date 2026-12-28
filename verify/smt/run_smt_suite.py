@@ -52,6 +52,7 @@ PINS_FILE = HERE / "model_pins.json"
 ABI = "games/abi.zig"
 TAKEAWAY = "games/takeaway.zig"
 LINES = "games/lines.zig"
+VOLLEY = "games/volley.zig"
 RUNTIME = "runtime/src/lib.rs"
 HOST = "runtime/host.mjs"
 COMPILE = "scripts/compile-games.mjs"
@@ -429,6 +430,129 @@ theorem(
     _LINES_WF + ["(= filled #x09)"],
     "(not (= outcome #x00))",
     lean="TevmGames.Lines.full_board_terminal, playout_at_most_nine",
+)
+
+# --- games/volley.zig -------------------------------------------------------
+
+VOLLEY_LINES = [
+    tuple(row * 5 + column + step * stride for step in range(4))
+    for row in range(5) for column in range(5)
+    for stride, fits in ((1, column < 2), (5, row < 2), (6, row < 2 and column < 2), (4, row < 2 and column >= 3))
+    if fits
+]
+
+
+def _v_count(prefix: str, value: int) -> str:
+    return "(bvadd " + " ".join(f"(ite (= {prefix}{i} {bv(value, 8)}) #x01 #x00)" for i in range(25)) + ")"
+
+
+def _v_owned(prefix: str, line: Tuple[int, ...]) -> str:
+    first = f"{prefix}{line[0]}"
+    return f"(and (not (= {first} #x00)) " + " ".join(f"(= {first} {prefix}{i})" for i in line[1:]) + ")"
+
+
+def _v_open(prefix: str, row: int) -> str:
+    return "(or " + " ".join(f"(= {prefix}{row * 5 + i} #x00)" for i in range(5)) + ")"
+
+
+def _v_row_open(prefix: str, row: str) -> str:
+    return conj([f"(=> (= {row} {bv(r, 8)}) {_v_open(prefix, r)})" for r in range(5)])
+
+
+def _v_wellformed(prefix: str, first: str, second: str, row: str) -> List[str]:
+    return [f"(bvule {prefix}{i} #x02)" for i in range(25)] + [
+        f"(or (= {first} {second}) (= {first} (bvadd {second} #x01)))",
+        f"(not (or (bvugt {row} #x05) (and (= {first} #x00) (not (= {row} #x05)))))",
+        _v_row_open(prefix, row),
+    ]
+
+
+_v_selected = "#x00"
+for _i in reversed(range(25)):
+    _v_selected = f"(ite (= cell {bv(_i, 8)}) c{_i} {_v_selected})"
+_v_next_open = "false"
+for _i in reversed(range(5)):
+    _v_next_open = f"(ite (= (bvurem cell #x05) {bv(_i, 8)}) {_v_open('n', _i)} {_v_next_open})"
+
+_VOLLEY_STEP = "\n".join([
+    declare(" ".join(f"c{i}" for i in range(25)) + " row cell", 8),
+    declare("seat", 32),
+    f"(define-fun first () (_ BitVec 8) {_v_count('c', 1)})",
+    f"(define-fun second () (_ BitVec 8) {_v_count('c', 2)})",
+    "(define-fun filled () (_ BitVec 8) (bvadd first second))",
+    "(define-fun mark () (_ BitVec 8) ((_ extract 7 0) (bvadd seat #x00000001)))",
+    f"(define-fun selected () (_ BitVec 8) {_v_selected})",
+] + [f"(define-fun n{i} () (_ BitVec 8) (ite (= cell {bv(i, 8)}) mark c{i}))" for i in range(25)] + [
+    f"(define-fun first2 () (_ BitVec 8) {_v_count('n', 1)})",
+    f"(define-fun second2 () (_ BitVec 8) {_v_count('n', 2)})",
+    f"(define-fun row2 () (_ BitVec 8) (ite {_v_next_open} (bvurem cell #x05) #x05))",
+])
+_VOLLEY_LEGAL = _v_wellformed("c", "first", "second", "row") + [
+    f"(not {_v_owned('c', line)})" for line in VOLLEY_LINES
+] + [
+    "(not (= filled #x19))",
+    "(not (or (bvslt seat #x00000000) (bvsgt seat #x00000001)))",
+    "(= ((_ zero_extend 24) (bvurem filled #x02)) seat)",
+    "(not (bvuge cell #x19))",
+    "(not (and (not (= row #x05)) (not (= (bvudiv cell #x05) row))))",
+    "(= selected #x00)",
+]
+_VOLLEY_SOURCES = [f"{VOLLEY}::{name}" for name in ("step", "filledCells", "rowOpen", "outcome")]
+
+theorem(
+    "volley_step_keeps_cells_and_row_wellformed",
+    "An accepted step leaves cells 0..2 and a row byte `filledCells` accepts: at most 5, never set "
+    "on a board without a seat 0 stone, and naming an open row whenever it names one.",
+    _VOLLEY_SOURCES,
+    _VOLLEY_STEP,
+    _VOLLEY_LEGAL,
+    conj([f"(bvule n{i} #x02)" for i in range(25)] + [
+        "(bvule row2 #x05)",
+        "(or (= row2 #x05) " + " ".join(f"(= n{i} #x01)" for i in range(25)) + ")",
+        _v_row_open("n", "row2"),
+    ]),
+)
+
+
+_cells = range(25)
+theorem(
+    "volley_step_keeps_counts_wellformed",
+    "An accepted step fills exactly one more cell and keeps seat 0 level with seat 1 or one ahead. "
+    "Linear integer arithmetic: a_i and b_i say that cell i holds a seat 0 or seat 1 stone, and "
+    "d_i says that the move names cell i, which is empty.",
+    [f"{VOLLEY}::step", f"{VOLLEY}::filledCells"],
+    "\n".join([f"(declare-const {name}{i} Int)" for name in "abd" for i in _cells] + ["(declare-const seat Int)"]
+              + [f"(define-fun {total} () Int (+ {' '.join(f'{name}{i}' for i in _cells)}))"
+                 for total, name in (("first", "a"), ("second", "b"), ("named", "d"))]
+              + [f"(define-fun {total} () Int (ite (= seat {seat}) (+ {' '.join(f'(+ {name}{i} d{i})' for i in _cells)}) {old}))"
+                 for total, name, seat, old in (("first2", "a", 0, "first"), ("second2", "b", 1, "second"))]),
+    [f"(and (<= 0 {name}{i}) (<= {name}{i} 1))" for name in "abd" for i in _cells]
+    + [f"(<= (+ a{i} b{i} d{i}) 1)" for i in _cells]
+    + ["(= named 1)", "(or (= first second) (= first (+ second 1)))", "(or (= seat 0) (= seat 1))",
+       "(= (mod (+ first second) 2) seat)"],
+    "(and (or (= first2 second2) (= first2 (+ second2 1))) (= (+ first2 second2) (+ first second 1)))",
+    logic="QF_LIA",
+)
+
+theorem(
+    "volley_no_player_is_ever_stuck",
+    "After an accepted step that leaves an empty cell, the next player has a legal cell: an empty "
+    "one in the named row, or any empty one when no row is named.",
+    _VOLLEY_SOURCES,
+    _VOLLEY_STEP,
+    _VOLLEY_LEGAL + ["(or " + " ".join(f"(= n{i} #x00)" for i in range(25)) + ")"],
+    "(or " + " ".join(
+        f"(and (= n{i} #x00) (or (= row2 #x05) (= row2 {bv(i // 5, 8)})))" for i in range(25)) + ")",
+)
+
+theorem(
+    "volley_only_the_mover_can_own_a_line",
+    "After an accepted step every owned line of four belongs to the seat that moved, so a move can "
+    "never hand a line to the opponent and the scan order of `wins` cannot change the winner.",
+    _VOLLEY_SOURCES,
+    _VOLLEY_STEP,
+    _VOLLEY_LEGAL,
+    conj([f"(=> {_v_owned('n', line)} (= n{line[0]} mark))" for line in VOLLEY_LINES]),
 )
 
 # --- contracts/src/GameLobby.sol --------------------------------------------

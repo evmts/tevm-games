@@ -49,9 +49,10 @@ export async function loadRuntime(source) {
   if (WebAssembly.Module.imports(module).length) throw new Error("The game runtime must have no imports.")
   let exports = open(module)
   return (game, op, state, seat, data) => {
-    if (game.length > limits.module) return { ok: false, reason: "module" }
+    // Inputs before the module, the order of `run` in runtime/src/lib.rs.
     if (!Number.isInteger(op) || op < 0 || op > 2 || !Number.isInteger(seat) || seat < 0 || seat > 255 ||
       state.length > limits.state || data.length > limits.move) return { ok: false, reason: "input" }
+    if (game.length > limits.module) return { ok: false, reason: "module" }
     exports ??= open(module)
     try {
       // The arenas are static, so their addresses hold even when the memory grows.

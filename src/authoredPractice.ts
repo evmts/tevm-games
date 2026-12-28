@@ -32,7 +32,7 @@ async function agentConfiguration(id: string) {
 const scenePattern = /^0x(?:[0-9a-fA-F]{16}){1,128}$/
 
 /** `scene` is the board the module projects from `state`, or "" when it projects none. */
-export interface PracticeView { name: string; state: string; scene: string; result: number; turns: number; config: string }
+export interface PracticeView { name: string; state: string; scene: string; result: number; turns: number; config: string; damaged: boolean }
 export async function practiceSession(id: string) {
   const artifact = await readAuthored(id)
   const rules: Rules = { runtime: artifact.runtime }
@@ -41,29 +41,58 @@ export async function practiceSession(id: string) {
   if (codeHash !== id) throw new Error("Game module differs from its catalogue entry.")
   const config = await agentConfiguration(id)
   const key = HISTORY_KEY + id
-  const moves: Move[] = JSON.parse(stored(key) || "[]")
-  if (!Array.isArray(moves) || moves.length > MAX_MOVES || !moves.every(validMove)) throw new Error("Invalid practice history.")
-  let state = await ruleRuntime.runPromise(stateAfter(rules))
-  for (const move of moves) state = await ruleRuntime.runPromise(stateAfter(rules, { state, ...move }))
-  let result = await ruleRuntime.runPromise(resultOf(rules,state))
+  // Validate the module separately. A broken game cannot be repaired by deleting its history.
+  const opening = await ruleRuntime.runPromise(stateAfter(rules))
+  const openingResult = await ruleRuntime.runPromise(resultOf(rules, opening))
+  let moves: Move[] = []
+  let state = opening
+  let result = openingResult
+  let damaged = false
+  try {
+    const history: unknown = JSON.parse(stored(key) ?? "[]")
+    if (!Array.isArray(history) || history.length > MAX_MOVES || !history.every(validMove)) throw new Error("Invalid practice history.")
+    for (const {seat, data} of history) {
+      if (result) throw new Error("Move after game over.")
+      state = await ruleRuntime.runPromise(stateAfter(rules, { state, seat, data }))
+      result = await ruleRuntime.runPromise(resultOf(rules, state))
+      moves.push({ seat, data })
+    }
+  } catch {
+    // Preserve the original record until the player explicitly restarts.
+    damaged = true
+    moves = []
+    state = opening
+    result = openingResult
+  }
   // The board is optional. A module without one, or one whose view fails, plays through the hex field.
   const project = async (of: Hex): Promise<string> => {
     const scene = await ruleRuntime.runPromise(projectBoard(rules.runtime, of)).catch(() => null)
     return scene !== null && scenePattern.test(scene) ? scene : ""
   }
-  let scene = await project(state)
-  const view = (): PracticeView => ({ name: artifact.name, state, scene, result, turns: moves.length, config })
+  const openingScene = await project(opening)
+  let scene = state === opening ? openingScene : await project(state)
+  const view = (): PracticeView => ({ name: artifact.name, state, scene, result, turns: moves.length, config, damaged })
   return {
     view,
+    restart() {
+      store(key, "[]")
+      moves = []
+      state = opening
+      result = openingResult
+      scene = openingScene
+      damaged = false
+      return view()
+    },
     async play(seat: number, input: string) {
-      if (result || (seat !== 0 && seat !== 1) || moves.length >= MAX_MOVES || !movePattern.test(input)) throw new Error("Enter move bytes for an active seat.")
+      if (damaged || result || (seat !== 0 && seat !== 1) || moves.length >= MAX_MOVES || !movePattern.test(input)) throw new Error("Enter move bytes for an active seat.")
       const move = { seat, data: input.toLowerCase() as Hex }
       const priorState = state
+      const priorMoves = moves
       const priorTurn = moves.length
       const next = await ruleRuntime.runPromise(stateAfter(rules, { state:priorState, ...move }))
       const outcome = await ruleRuntime.runPromise(resultOf(rules,next))
       const board = await project(next)
-      if (state!==priorState || moves.length!==priorTurn) throw new Error("The table changed before this move was accepted.")
+      if (moves!==priorMoves || state!==priorState || moves.length!==priorTurn) throw new Error("The table changed before this move was accepted.")
       store(key, JSON.stringify([...moves,move]))
       moves.push(move)
       state = next

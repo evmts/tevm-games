@@ -88,6 +88,29 @@ theorem withdraw_inv {account : Nat} (hi : Inv s) (h : withdraw s account = some
     omega
   · cases h
 
+/-- A successful withdrawal debits exactly the account's credit, leaving
+    other accounts, escrow and the game unchanged. -/
+theorem withdraw_effects {account : Nat} (h : withdraw s account = some s') :
+    s'.balance + s.credits account = s.balance ∧
+    s'.totalCredits + s.credits account = s.totalCredits ∧
+    s'.credits account = 0 ∧
+    (∀ a, a ≠ account → s'.credits a = s.credits a) ∧
+    s'.escrowed = s.escrowed ∧ s'.game = s.game := by
+  unfold withdraw at h
+  split at h
+  · rename_i hc
+    injection h with heq
+    subst s'
+    refine ⟨Nat.sub_add_cancel hc.2.2, Nat.sub_add_cancel hc.2.1, ?_, ?_, rfl, rfl⟩
+    · simp
+    · intro a ha
+      simp [ha]
+  · cases h
+
+theorem no_repeat_withdraw {account : Nat} (h : withdraw s account = some s') :
+    withdraw s' account = none := by
+  simp [withdraw, (withdraw_effects h).2.2.1]
+
 /-! ## Liveness: the checked subtraction of escrow never reverts -/
 
 /-- The hub can always settle an active game with a terminal result before the deadline. -/
@@ -117,6 +140,17 @@ theorem refundUnfilled_live {now : Nat} (hi : Inv s) (hs : s.game.status = .open
   unfold refundUnfilled
   rw [ite_eq_left ⟨hs, Or.inl rfl, by omega⟩]
   exact ⟨_, rfl⟩
+
+/-- In a solvent open game, an outsider can trigger a refund exactly when
+    the join deadline has passed. The deadline itself still permits joining. -/
+theorem refundUnfilled_outsider_iff {sender now : Nat} (hi : Inv s)
+    (hs : s.game.status = .open_) (hne : sender ≠ seated s.game) :
+    (∃ next, refundUnfilled s sender now = some next) ↔ now > s.game.joinDeadline := by
+  obtain ⟨_, he⟩ := hi
+  simp only [held, hs] at he
+  have funded : s.game.fee ≤ s.escrowed := by omega
+  by_cases expired : now > s.game.joinDeadline <;>
+    simp [refundUnfilled, hs, hne, funded, expired]
 
 /-! ## Disputes: one deadline, one outcome -/
 

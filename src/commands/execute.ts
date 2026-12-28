@@ -100,11 +100,15 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
     if(!hash.test(args.id??"")) throw new Error("Enter the game’s 32-byte WASM hash.")
     return navigate(item.label,"?game="+args.id!.toLowerCase())
   }
-  if(id.startsWith("game.authored-")) {
+  if(id.startsWith("game.authored-") || (id==="game.restart" && authoredId())) {
     if(!authoredId()) throw new Error("Open an authored game first.")
     const {currentPractice}=await import("../authoredPractice.ts")
     const p=currentPractice()
-    if(id==="game.authored-move") {
+    if(id==="game.restart") {
+      if(origin==="agent") return review(item.label,location.href.split("#")[0]!)
+      p.restart()
+      window.dispatchEvent(new Event("arcade:authored-updated"))
+    } else if(id==="game.authored-move") {
       if(origin==="agent") return review(item.label,location.href.split("#")[0]!)
       if(!/^0x(?:[0-9a-fA-F]{2}){0,1024}$/.test(args.data??"")) throw new Error("Enter hex move bytes.")
       await p.play(Number(args.seat),args.data!)
@@ -130,11 +134,20 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
   const snapshot=()=>{const table=store.snapshot().table;if(!table) return null;const {agentConfig:_,...view}=table;return view}
   if(id==="game.table") return state("Current table",snapshot()??{status:"No table open"})
   if(id==="game.lobbies") {await store.refreshLobbies();const lobbies=store.snapshot().lobbies;if(lobbies.error) throw new Error(lobbies.error);return state("Open lobbies",lobbies.items)}
+  if(id==="game.invite") {
+    if(origin==="agent") return review(item.label,"#/games")
+    const game=args.game
+    if(game!=="lines" && game!=="takeaway" && game!=="volley") throw new Error("Choose a game.")
+    await store.openGuest(game,0)
+    const table=snapshot()
+    if(!table?.guest || table.phase==="failed") throw new Error(store.snapshot().notice??"The table did not open.")
+    return state("Send this link to a friend",{link:table.guest.link,game:table.gameName,status:table.status})
+  }
   if(id==="game.practice" || id==="game.restart") {
     if(origin==="agent") return review(item.label,"#/games")
     if(snapshot()?.mode==="live") throw new Error("Leave the live table first.")
     const game=id==="game.practice"?args.game:snapshot()?.game
-    if(game!=="lines" && game!=="takeaway") throw new Error("Open a local practice table first.")
+    if(game!=="lines" && game!=="takeaway" && game!=="volley") throw new Error("Open a local practice table first.")
     await store.startPractice(game)
     const table=snapshot()
     if(!table || table.error) throw new Error(table?.error??"Practice did not start.")
@@ -142,7 +155,7 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
   }
   if(id==="game.move") {
     const table=snapshot(), move=Number(args.move)
-    if(!table || !/^\d$/.test(args.move??"") || !table.options.includes(move)) throw new Error("Choose a legal move at the current table.")
+    if(!table || !/^\d{1,2}$/.test(args.move??"") || !table.options.includes(move)) throw new Error("Choose a legal move at the current table.")
     if(origin==="agent") return review("Review this move at the table","#/games/play",{move})
     if(table.mode==="live" && table.matchId) {
       const ticket=crypto.randomUUID()
@@ -166,6 +179,7 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
   if(id==="game.resume") {
     if(!store.snapshot().walletTables.seats.some(s=>s.matchId===args.lobby)) throw new Error("Recover the seat first.")
     store.dispatch({...SYNC,kind:"resume-seat",lobbyId:args.lobby!})
+    if(snapshot()?.matchId!==args.lobby) throw new Error(store.snapshot().notice??"The table did not open.")
   }
   if(id==="game.seats") store.dispatch({...SYNC,kind:"recover-seats"})
   if(id==="game.refund" || id==="game.withdraw") {
