@@ -51,6 +51,8 @@ export interface Platform {
   writeStorage(key: string, value: string | null): void
   applyTheme(theme: Theme): void
   copyText(text: string): Promise<void>
+  /** The command that checks a saved match file, for a page that can name its own host. */
+  checkCommand?(file: string): string
   /** Put the open free table in the address, so a reload or a bookmark returns to it. */
   showTable?(id: string | null): void
   /** The page address without its fragment. Invitations are built on it. */
@@ -329,7 +331,9 @@ export class ArcadeStore {
         break
       case "resume-seat": {
         const grant = this.owned.find(seat => seat.matchId === intent.lobbyId)
-        if (grant && this.walletPhase !== "loading") this.openLive(grant)
+        if (!grant || this.walletPhase === "loading") break
+        if (!this.liveInProgress()) this.openLive(grant)
+        else if (this.table?.grant?.matchId !== grant.matchId) this.notice = "Leave your live table before opening another one."
         break
       }
       case "refund-seat":
@@ -624,7 +628,7 @@ export class ArcadeStore {
     this.commit()
   }
 
-  private newTable(game: GameKind, grant: SeatGrant | null, keepPractice = false): Table {
+  private newTable(game: GameKind, grant: SeatGrant | null, keepPractice = grant !== null): Table {
     this.closeTable(keepPractice)
     if (grant !== null) {
       this.platform.writeStorage(SEAT_KEY, JSON.stringify(grant))
@@ -1094,6 +1098,7 @@ export class ArcadeStore {
       canShare: this.platform.share !== undefined,
       rematch: guest.role !== "player" || !finished ? "none" : guest.next === null ? "offer" : "ready",
       record: this.recordLink(),
+      check: this.platform.checkCommand?.(`${table.game}-${guest.matchId.slice(8, 16)}.json`) ?? null,
       recordCopied: guest.recordCopied
     }
   }

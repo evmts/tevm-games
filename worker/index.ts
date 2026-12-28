@@ -3,6 +3,7 @@ import replay from "../agent/replay.mjs?raw"
 import { conversationPath, routeConversation } from "./conversation-http.ts"
 export { ArcadeConversations } from "./conversation-store.ts"
 export { GuestTable } from "./guest-table.ts"
+import { refuseOpening } from "./openings.ts"
 import { nativeReleaseResponse } from "./native-release.ts"
 import { DurableObject } from "cloudflare:workers"
 import { FetchHttpClient } from "effect/http"
@@ -17,6 +18,7 @@ interface Environment {
   CONVERSATIONS: DurableObjectNamespace
   MATCHES: DurableObjectNamespace
   NETWORK: string
+  OPENINGS: RateLimit
   TABLES: DurableObjectNamespace
 }
 
@@ -50,7 +52,11 @@ export default {
     const match = /^\/api\/matches\/(8453:0x[0-9a-f]{40}:[1-9][0-9]{0,17})(?:\/events)?$/.exec(path)
     if (match && env.NETWORK) return env.MATCHES.get(env.MATCHES.idFromName(match[1])).fetch(request)
     const table = /^\/api\/tables\/(0x[0-9a-f]{32})(?:\/(?:join|events|rematch))?$/.exec(path)
-    if (table) return env.TABLES.get(env.TABLES.idFromName(table[1])).fetch(request)
+    if (table) {
+      const refused = request.method === "PUT" ? await refuseOpening(request, env.OPENINGS) : null
+      if (refused) return refused
+      return env.TABLES.get(env.TABLES.idFromName(table[1])).fetch(request)
+    }
     if (path.startsWith("/api/")) return new Response("Unavailable", {status:404})
     return env.ASSETS.fetch(request)
   }

@@ -57,7 +57,11 @@ const server = createServer(async (req,res) => {
     }
     if (pathname.startsWith("/api/")) {
       let value
-      if (pathname === "/api/network" && host.network) value = host.network.settings
+      if (pathname === "/api/network") {
+        // The hosted arcade gives the same answer, so a client can tell "no paid tables" from a missing route.
+        if (!host.network) return fail(503,"Base lobbies are offline.")
+        value = host.network.settings
+      }
       else if (pathname === "/api/agent") {
         value = { mcpServers: { arcade: { command: process.execPath, args: [
           "--import",import.meta.resolve("vibelang/register"),join(app,"agent/mcp.mjs")

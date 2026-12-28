@@ -84,6 +84,7 @@ const TableSchema = Schema.Struct({
     canShare: Schema.Boolean,
     rematch: Schema.Literals(["none", "offer", "ready"]),
     record: Schema.NullOr(Schema.String),
+    check: Schema.NullOr(Schema.String),
     recordCopied: Schema.Boolean
   })),
   shown: Schema.NullOr(Schema.Number)

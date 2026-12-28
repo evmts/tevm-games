@@ -1,6 +1,6 @@
 import {BrowserHost} from "@effect/ui/html"
 import {Effect,Exit,Scope} from "effect"
-import {commandMatches,resolveCommandName,formatSlash,parseSlash,validateCommand,type ArcadeCommand,type CommandArgs} from "./registry.ts"
+import {commandMatches,resolveCommandName,searchEnter,formatSlash,parseSlash,validateCommand,type ArcadeCommand,type CommandArgs} from "./registry.ts"
 import {nativeArcade} from "../home/native.ts"
 import {Palette,Msg,initial,type Screen} from "./CommandView.vibe"
 import "./palette.css"
@@ -40,7 +40,7 @@ export async function mountCommands():Promise<()=>void> {
   let previous:HTMLElement|null=null, run=0, chat:typeof import("./conversation.ts")["arcadeChat"]|undefined
   let unsubscribe:(()=>void)|undefined
   let suggestions:{name:string;arguments:CommandArgs}[]=[]
-  let disposed=false,keyboardPick=false,moveTicket="",sending=false
+  let disposed=false,moveTicket="",sending=false
   const clearTicket=()=>{if(moveTicket){moveTicket="";void import("./execute.ts").then(x=>x.clearMoveReview())}}
   const draw=(patch:Partial<Screen>={})=>{screen={...screen,...patch};if(!disposed)ui.send(Msg.Changed({screen}))}
   const focus=(selector:string)=>requestAnimationFrame(()=>{if(dialog.open) dialog.querySelector<HTMLElement>(selector)?.focus()})
@@ -109,17 +109,14 @@ export async function mountCommands():Promise<()=>void> {
   const onInput=(event:Event)=>{
     const el=event.target
     if(!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement))return
-    if(el.id==="arcade-command-search" && event.type==="input" && screen.tab==="find") {keyboardPick=false;find(el.value)}
+    if(el.id==="arcade-command-search" && event.type==="input" && screen.tab==="find") find(el.value)
     if(el.dataset.field) args[el.dataset.field]=el.value
   }
   const pickSearch=(picked?:string)=>{
     if(picked && (!screen.query.startsWith("/") || searchTerm(screen.query)!==picked)) return setCommand(picked)
-    if(screen.query.startsWith("/") && (/\s/.test(screen.query.trim()) || screen.picks.some(p=>p.id===resolveCommandName(screen.query.slice(1))))) {
-      const parsed=parseSlash(screen.query);setCommand(parsed.name,parsed.arguments)
-    }else if(!screen.query.startsWith("/") && screen.query.trim() && !keyboardPick &&
-      !screen.picks.some(p=>p.label.toLowerCase()===screen.query.trim().toLowerCase() || p.id===screen.query.trim().toLowerCase())) {
-      void showChat(screen.query)
-    }else if(screen.picks[screen.selected]) setCommand(screen.picks[screen.selected]!.id)
+    const enter=searchEnter(screen.query,screen.picks,screen.selected)
+    if(enter.kind==="command") setCommand(enter.id,enter.args)
+    else if(enter.kind==="ask") void showChat(enter.text)
   }
   const onKey=(event:KeyboardEvent)=>{
     if(event.isComposing || event.repeat)return
@@ -132,7 +129,7 @@ export async function mountCommands():Promise<()=>void> {
     if(["ArrowDown","ArrowUp","Home","End"].includes(event.key)) {
       event.preventDefault()
       const n=screen.picks.length
-      if(n){keyboardPick=true;const next=event.key==="Home"?0:event.key==="End"?n-1:(screen.selected+(event.key==="ArrowDown"?1:-1)+n)%n
+      if(n){const next=event.key==="Home"?0:event.key==="End"?n-1:(screen.selected+(event.key==="ArrowDown"?1:-1)+n)%n
         draw({selected:next});requestAnimationFrame(()=>dialog.querySelector("#ac-option-"+next)?.scrollIntoView({block:"nearest"}))}
     }
     if(event.key==="Enter"){event.preventDefault();try{pickSearch()}catch(e){fail(e)}}

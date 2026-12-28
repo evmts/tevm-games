@@ -63,12 +63,13 @@ before(async () => {
   })
   define("document", { createElement: () => ({ remove() {} }) })
   define("requestAnimationFrame", () => 0)
+  define("Element", class {})
   ;({ HomeStore, walletBusy } = await server.ssrLoadModule("/src/home/store.ts"))
   ;({ mountExplorer } = await server.ssrLoadModule("/src/explorer/index.ts"))
 })
 after(() => server?.close())
 
-const explorer = (t, read) => {
+const explorer = (t, read, options) => {
   const screens = []
   let reads = 0
   navigator.onLine = true
@@ -77,8 +78,9 @@ const explorer = (t, read) => {
     mount: Effect.succeed({ send: ({ screen }) => screens.push(screen) }),
     read: () => read(++reads)
   }
-  t.after(mountExplorer(Object.assign(new EventTarget(), { append() {} }), ""))
-  return { screens, reads: () => reads, phase: () => screens.at(-1)?.phase }
+  const host = Object.assign(new EventTarget(), { append() {} })
+  t.after(mountExplorer(host, "", options))
+  return { host, screens, reads: () => reads, phase: () => screens.at(-1)?.phase }
 }
 const page = { title: "Recent blocks", subtitle: "", fields: [] }
 
@@ -112,6 +114,28 @@ const homeStore = (t) => {
   return store
 }
 const snapshot = () => ({ address: null, chainId: null, balance: null, usdc: null, error: null, pending: false, providers: [] })
+
+test("a failed local replay shows the reason it was given, and can be tried again", async (t) => {
+  const report = { title: "Transaction", subtitle: "0x" + "ab".repeat(32), fields: [{ name: "Block" }] }
+  const button = Object.assign(new Element(), { closest: selector => selector === "[data-be-replay]" ? button : null })
+  const answers = [new Error("Local replay timed out while reading Base state."), "not an error", { status: "success", gasUsed: "21000", calls: 1 }]
+  const view = explorer(t, () => Effect.succeed(report), {
+    replay: async () => { const next = answers.shift(); if (next.status) return next; throw next }
+  })
+  await until(() => view.screens.at(-1)?.replay === "ready")
+  const press = async phase => {
+    const event = new Event("click")
+    Object.defineProperty(event, "target", { value: button })
+    const before = view.screens.length
+    view.host.dispatchEvent(event)
+    await until(() => view.screens.length === before + 2)
+    assert.equal(view.screens.at(-1).replay, phase)
+    return view.screens.at(-1).replayResult
+  }
+  assert.equal(await press("failed"), "Local replay could not complete. Local replay timed out while reading Base state.")
+  assert.equal(await press("failed"), "Local replay could not complete. The historical state or transaction type may be unavailable.")
+  assert.equal(await press("done"), "Replay succeeded · 21,000 gas · 1 call")
+})
 
 test("discovery runs once after a failed wallet load later succeeds", async (t) => {
   const store = homeStore(t)

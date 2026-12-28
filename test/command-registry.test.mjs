@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import {commandCatalog,formatSlash,parseSlash,validateCommand} from "../src/commands/registry.ts"
+import {commandCatalog,commandMatches,searchEnter,formatSlash,parseSlash,validateCommand} from "../src/commands/registry.ts"
 import {utilities} from "../src/utilities/catalog.ts"
 test("all twenty utilities use the form registry and can round-trip through slash commands",()=>{
   const all=commandCatalog()
@@ -24,4 +24,17 @@ test("public positional commands and quoted MCP arguments validate identically",
   assert.throws(()=>parseSlash('/tokens query="bad\\x41"'),/Check the command arguments/)
   assert.equal(validateCommand("utility.send",{asset:" usdc ",to:"0xabcd",amount:"1"}).args.asset,"usdc")
   for(const key of ["__proto__","constructor","transaction","sign","confirm"]) assert.throws(()=>validateCommand("utility.send",{[key]:"foo"}))
+})
+test("Enter opens the highlighted command and asks the agent only when none matches",()=>{
+  const enter=(query,selected=0)=>searchEnter(query,commandMatches(query.replace(/^\/(\S*).*$/,"$1")),selected)
+  // Part of a name highlights a command, so nothing typed here may leave the device.
+  const [first,second]=commandMatches("table")
+  assert.ok(first && second)
+  assert.deepEqual(enter("table"),{kind:"command",id:first.id,args:{}})
+  assert.deepEqual(enter("table",1),{kind:"command",id:second.id,args:{}})
+  assert.deepEqual(enter("/invite volley"),{kind:"command",id:"game.invite",args:{game:"volley"}})
+  assert.equal(enter("/invite").id,"game.invite")
+  assert.deepEqual(enter("why did my last move lose the game?"),{kind:"ask",text:"why did my last move lose the game?"})
+  assert.deepEqual(enter("/zzzz"),{kind:"none"})
+  assert.deepEqual(searchEnter("  ",[],0),{kind:"none"})
 })

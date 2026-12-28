@@ -114,9 +114,13 @@ try {
   const [download] = await Promise.all([host.page.waitForEvent("download"), host.button("Save match file").click()])
   const file = join(directory, download.suggestedFilename())
   await download.saveAs(file)
-  const script = join(directory, "replay.mjs")
-  execFileSync("curl", ["-fsS", "-o", script, url + "/downloads/replay.mjs"])
-  assert.match(execFileSync(process.execPath, [script, file], { encoding: "utf8" }), new RegExp(`wins\\. ${count} signed moves`))
+  // They paste the line the page prints. It names this file and this host, and pins the script.
+  const command = await host.page.locator("[data-check=command]").innerText()
+  assert.ok(command.includes(url + "/downloads/replay.mjs") && command.endsWith(" " + download.suggestedFilename()), command)
+  const paste = line => execFileSync("sh", ["-c", line], { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  assert.match(paste(command), new RegExp(`wins\\. ${count} signed moves`))
+  // A host that swaps the script is caught before the script runs.
+  assert.throws(() => paste(command.replace(/echo '[0-9a-f]{4}/, "echo '0000")), error => !/signed moves/.test(error.stdout))
 
   // The replay link carries the match itself. It opens on a device that never saw the table.
   const { encodeRecord, parseRecordFile } = await import("../../src/record.ts")

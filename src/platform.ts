@@ -1,5 +1,7 @@
 import type { Platform } from "./state/store.ts"
 
+declare const __ARCADE_REPLAY_SHA256__: string
+
 /** The browser implementation of the store's side effects. */
 export const browserPlatform: Platform = {
   readStorage(key) {
@@ -25,6 +27,13 @@ export const browserPlatform: Platform = {
     return navigator.clipboard.writeText(text)
   },
   origin: typeof location === "undefined" ? "" : location.origin + location.pathname,
+  ...(typeof location !== "undefined" && location.protocol.startsWith("http")
+    ? {
+      // One space and an asterisk: a page collapses the two spaces of the other checksum format.
+      checkCommand: (file: string) => `curl -fsSO ${location.origin}/downloads/replay.mjs && ` +
+        `echo '${__ARCADE_REPLAY_SHA256__} *replay.mjs' | shasum -a 256 -c - && node replay.mjs ${file}`
+    }
+    : {}),
   showTable(id) {
     const next = id === null ? "#/games/play" : "#/games/t/" + id
     if (location.hash !== next) history.replaceState(history.state, "", next)

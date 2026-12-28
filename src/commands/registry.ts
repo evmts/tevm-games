@@ -68,6 +68,21 @@ export function commandMatches(query:string):readonly ArcadeCommand[] {
   const score=(item:ArcadeCommand)=>!q ? 0 : item.id===q||item.label.toLowerCase()===q ? 3 : item.label.toLowerCase().startsWith(q) ? 2 : 0
   return match.sort((a,b)=>score(b)-score(a))
 }
+/** What Enter does in the command search: open the highlighted command, or ask the agent when no command matches. */
+export type SearchEnter=
+  | {readonly kind:"command";readonly id:string;readonly args:CommandArgs}
+  | {readonly kind:"ask";readonly text:string}
+  | {readonly kind:"none"}
+export function searchEnter(query:string,picks:readonly {readonly id:string}[],selected:number):SearchEnter {
+  const text=query.trim(), picked=picks[selected]
+  if(text.startsWith("/") && (/\s/.test(text) || picks.some(p=>p.id===resolveCommandName(text.slice(1))))) {
+    const {name,arguments:args}=parseSlash(text)
+    return {kind:"command",id:name,args}
+  }
+  if(picked) return {kind:"command",id:picked.id,args:{}}
+  // A question leaves the device, so it needs a list with nothing highlighted.
+  return text && !text.startsWith("/") ? {kind:"ask",text} : {kind:"none"}
+}
 export function validateCommand(id:string,args:CommandArgs={}) {
   const item=commandById(id)
   if(!item) throw new Error("Unknown arcade command.")

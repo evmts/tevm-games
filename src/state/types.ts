@@ -147,6 +147,8 @@ export interface GuestView {
   readonly rematch: "none" | "offer" | "ready"
   /** The link that contains the whole match. Null before the first move. */
   readonly record: string | null
+  /** The command that checks the saved match file. Null where the page cannot offer the script. */
+  readonly check: string | null
   readonly recordCopied: boolean
 }
 
