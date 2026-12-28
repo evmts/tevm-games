@@ -10,8 +10,12 @@ try {
   page.on("pageerror",error=>errors.push(error.message))
   const turns = [{id:"prior",text:"Earlier question",reply:{text:"Previous answer"}}]
   let full = true
+  const refresh = Promise.withResolvers()
   await page.route(base.origin + "/api/conversations/local**", async route=>{
-    if (route.request().method()==="GET") return route.fulfill({json:{agent:null,pairing:null,turns}})
+    if (route.request().method()==="GET") {
+      await refresh.promise
+      return route.fulfill({json:{agent:null,pairing:null,turns}})
+    }
     if (full) return route.fulfill({status:409,json:{error:"Conversation is full"}})
     const {id,text}=route.request().postDataJSON()
     if(!turns.some(t=>t.id===id)) turns.push({id,text,reply:{text:"Recovered"}})
@@ -24,13 +28,22 @@ try {
     await page.keyboard.press("Control+k")
     await page.getByRole("button",{name:"Agent chat",exact:true}).click()
   }
+  const opening = page.waitForRequest(r=>r.method()==="GET" && r.url().endsWith("/api/conversations/local"))
   await open()
+  await opening
   const dialog = page.getByRole("dialog",{name:"Arcade commands"})
   const message = text=>dialog.getByText(text,{exact:true})
+  const composer = dialog.getByLabel("Message your agent")
+  const send = dialog.getByRole("button",{name:"Send",exact:true})
+  await composer.fill("Waiting question")
+  await send.click()
+  await send.click()
+  await composer.fill("Next draft")
+  refresh.resolve()
   await message("Previous answer").waitFor()
-  await dialog.getByLabel("Message your agent").fill("Waiting question")
-  await dialog.getByRole("button",{name:"Send",exact:true}).click()
   await message("Conversation is full").waitFor()
+  assert.equal(await composer.inputValue(),"Next draft")
+  assert.equal(await message("Waiting question").count(),1)
   turns[0].reply.text="Updated answer"
   await page.reload()
   await open()
@@ -44,6 +57,17 @@ try {
   assert.equal(await message("Conversation is full").count(),0)
   assert.equal(await message("Waiting question").count(),1)
   assert.equal(await message("answered").count(),2)
+  await page.evaluate(()=>{
+    const save = Storage.prototype.setItem
+    Storage.prototype.setItem = function(key,value){
+      if(key.endsWith(".pending.local")) throw Error("Draft queue unavailable")
+      return save.call(this,key,value)
+    }
+  })
+  await composer.fill("Retry this draft")
+  await send.click()
+  await message("Draft queue unavailable").waitFor()
+  assert.equal(await composer.inputValue(),"Retry this draft")
   assert.deepEqual(errors,[])
   console.log("PASS Chromium: full conversation, refresh on reload and delivery after retry.")
 } finally {
