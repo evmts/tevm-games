@@ -6,9 +6,11 @@ import { MAX_MOVE_BYTES, type RelayRequest, type RelayResponse } from "./wire.vi
 type Relay = (request: RelayRequest) => Promise<RelayResponse>
 
 /** Client side: reach a hub over HTTP. Pass the result as `NetworkOptions.relay`. */
-export const fetchRelay = (baseUrl: string): Relay => async (request) => {
+export const fetchRelay = (baseUrl: string, timeout = 20_000): Relay => async (request) => {
   const response = await fetch(baseUrl.replace(/\/+$/, "") + request.path, {
     method: request.method,
+    // A connection that hangs must fail, or the page would wait for it instead of sending again.
+    signal: AbortSignal.timeout(timeout),
     ...(request.body === null ? {} : { headers: { "content-type": "application/json" }, body: request.body })
   })
   return { status: response.status, body: await response.text() }

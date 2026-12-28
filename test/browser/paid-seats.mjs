@@ -35,16 +35,19 @@ async function walletPage(browser,account,call) {
   page.on("console",msg=>{if(msg.type()==="error") failures.push(msg.text().slice(0,220))})
   const requests = []
   const mining = {enabled:true}
+  /** Runs while the wallet shows a move. */
+  const signing = {before:async()=>{}}
   await page.exposeFunction("localWallet",async ({method,params})=>{
     requests.push(method)
     if (method === "eth_requestAccounts" || method === "eth_accounts") return [account]
+    if (method === "eth_signTypedData_v4") await signing.before()
     const value = await call(method,params)
     if (method === "eth_sendTransaction" && mining.enabled) await call("anvil_mine",["0x6"])
     return value
   })
   await page.addInitScript(()=>{ window.ethereum = {request:request=>window.localWallet(request)} })
   const button = (name,scope=page)=>scope.getByRole("button",{name,exact:true})
-  return {page,button,requests,failures,mining}
+  return {page,button,requests,failures,mining,signing}
 }
 
 export async function verifyPaidSeats({config,call,account,peerAccount}) {
@@ -208,6 +211,44 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
     await pickTakeaway(live(author),null)
     assert.deepEqual(await boardPixels(author.page,live(author)),openingScreen)
     assert.equal(author.requests.includes("eth_signTypedData_v4"),false)
+    // The board answers the click before the wallet does. A declined move leaves it again.
+    const sceneOf = scope => scope.locator('[data-stage="authored"]').getAttribute("data-scene")
+    // The page also draws a practice board, so look inside the live table only.
+    const redrawn = (scope,scene) => scope.locator(`[data-stage="authored"]:not([data-scene="${scene}"])`).waitFor({state:"attached"})
+    const capture = async (page,name) => {
+      if (!process.env.ARCADE_SCREENSHOT_DIR) return
+      await mkdir(process.env.ARCADE_SCREENSHOT_DIR,{recursive:true})
+      await page.getByRole("region",{name:"Live table",exact:true}).screenshot({path:join(process.env.ARCADE_SCREENSHOT_DIR,name+".png")})
+    }
+    const openingScene = await sceneOf(live(author))
+    const shown = Promise.withResolvers(), answer = Promise.withResolvers()
+    author.signing.before = async () => { shown.resolve(); await answer.promise }
+    await pickTakeaway(live(author),3)
+    await author.page.getByText("Confirm the move in your wallet.",{exact:true}).waitFor()
+    await redrawn(live(author),openingScene)
+    await shown.promise
+    assert.notDeepEqual(await boardPixels(author.page,live(author)),openingScreen,"The move is drawn while the wallet is open.")
+    assert.equal(await author.page.locator("[data-live-state]").innerText(),"0x0d00")
+    await capture(author.page,"authored-wallet-open")
+    // Leaving does not close the wallet, so no table may ask for another move until it answers.
+    await author.button("Leave table",live(author)).click()
+    await author.button("Resume "+tableTitle).click()
+    await author.page.locator("[data-live-state]").filter({hasText:"0x0d00"}).waitFor()
+    assert.equal(await author.button("Waiting for the wallet",live(author)).isDisabled(),true)
+    answer.reject(new Error("The player declined."))
+    await live(author).getByRole("alert").waitFor()
+    assert.equal(await sceneOf(live(author)),openingScene)
+    assert.deepEqual(await boardPixels(author.page,live(author)),openingScreen)
+    author.signing.before = async () => {}
+    // The hub refuses a move. The reason survives leaving the table, because it is given only once.
+    const refusal = "Your move was not used: 0x03. The game hub refused the move (422)."
+    await author.page.route("**/api/matches/*/events",route=>route.fulfill({status:422,json:{code:"move",message:"Move rejected."}}))
+    await pickTakeaway(live(author),3)
+    await live(author).getByRole("alert").filter({hasText:refusal}).waitFor()
+    await author.page.unroute("**/api/matches/*/events")
+    await author.button("Leave table",live(author)).click()
+    await author.button("Resume "+tableTitle).click()
+    await live(author).getByRole("alert").filter({hasText:refusal}).waitFor()
     // A peer who holds the wrong seat sees this control as presentation only.
     await pickTakeaway(live(peer),3)
     assert.equal(peer.requests.includes("eth_signTypedData_v4"),false)
@@ -215,7 +256,80 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
       const seat = index%2
       const wallet = players[seat]
       const countBefore = wallet.requests.filter(method=>method==="eth_signTypedData_v4").length
-      await pickTakeaway(live(wallet),move)
+      if (index === 1) {
+        // The signed move never reaches the hub, and the player reloads without a connection.
+        await wallet.page.route("**/api/matches/*/events",route=>route.abort())
+        const scene = await sceneOf(live(wallet))
+        await pickTakeaway(live(wallet),move)
+        await wallet.page.getByText("Your move 0x03 is signed and saved. Sending it again.",{exact:true}).waitFor()
+        await redrawn(live(wallet),scene)
+        const waitingScene = await sceneOf(live(wallet)), waitingBoard = await boardPixels(wallet.page,live(wallet))
+        await wallet.page.getByText("1 signed move, 1 waiting",{exact:true}).waitFor()
+        await capture(wallet.page,"authored-waiting")
+        await wallet.page.context().setOffline(true)
+        await wallet.page.reload()
+        await wallet.page.getByText("Offline · your signed move 0x03 is saved here. It is sent when the connection returns.",{exact:true}).waitFor()
+        await live(wallet).getByText("Seat 1",{exact:true}).waitFor()
+        assert.equal(await live(wallet).locator("[data-authored-pick]").count(),0,"The opponent's moves are not offered.")
+        assert.equal(await sceneOf(live(wallet)),waitingScene)
+        assert.deepEqual(await boardPixels(wallet.page,live(wallet)),waitingBoard,"An offline reload draws the waiting move.")
+        await capture(wallet.page,"authored-offline")
+        await wallet.page.context().setOffline(false)
+        await wallet.page.unroute("**/api/matches/*/events")
+        // Nobody presses anything: the open page finds the connection and sends the move.
+      } else if (index === 4) {
+        // The player leaves the table and approves the move after that. It still counts.
+        const shown = Promise.withResolvers(), answer = Promise.withResolvers()
+        wallet.signing.before = async () => { shown.resolve(); await answer.promise }
+        await pickTakeaway(live(wallet),move)
+        await shown.promise
+        await wallet.button("Leave table",live(wallet)).click()
+        await wallet.button("Refresh tables").click()
+        await wallet.page.getByRole("button",{name:"Resume "+tableTitle,exact:true}).and(wallet.page.locator(":enabled")).waitFor()
+        answer.resolve()
+        await players[1-seat].page.locator("[data-live-state]").filter({hasText:"0x0001"}).waitFor()
+        await wallet.button("Resume "+tableTitle).click()
+        wallet.signing.before = async () => {}
+      } else if (index === 2) {
+        // A poll reads the hub, then the move is recorded, then the poll ends. The connection drops at once.
+        const held = Promise.withResolvers(), release = Promise.withResolvers()
+        const log = "**/api/matches/*"
+        let reads = 0, dropped = false
+        await wallet.page.route(log,async route=>{
+          if (dropped) return route.abort()
+          if (reads++) return route.continue()
+          const old = await route.fetch()
+          held.resolve()
+          await release.promise
+          await route.fulfill({response:old})
+          dropped = true
+        })
+        await held.promise
+        await pickTakeaway(live(wallet),move)
+        await wallet.page.getByText("3 signed moves",{exact:true}).waitFor()
+        release.resolve()
+        await wallet.page.getByText("Offline · signed moves replayed on this device.",{exact:true}).waitFor()
+        await wallet.page.getByText("3 signed moves",{exact:true}).waitFor({timeout:2000})
+        await wallet.page.unroute(log)
+        // The hub comes back from an old copy without the last move. The page keeps the longer history.
+        await wallet.page.route(log,async route=>{
+          const answer = await route.fetch(), full = await answer.json()
+          await route.fulfill({response:answer,json:{...full,events:full.events.slice(0,-1)}})
+        })
+        await wallet.page.getByText(/^The game hub is missing moves/).waitFor()
+        await wallet.page.getByText("3 signed moves",{exact:true}).waitFor({timeout:2000})
+        assert.equal(await wallet.page.getByRole("button",{name:/Sign and submit/}).count(),0)
+        await wallet.page.unroute(log)
+      } else if (index === 3) {
+        // Base stops answering after the wallet signed. The page says that the move is safe.
+        const base = config.rpc + "**"
+        wallet.signing.before = async () => { await wallet.page.route(base,route=>route.abort()) }
+        await pickTakeaway(live(wallet),move)
+        await wallet.page.getByText("Offline · your signed move 0x03 is saved here. It is sent when the connection returns.",{exact:true}).waitFor()
+        assert.equal(await live(wallet).getByRole("alert").count(),0)
+        wallet.signing.before = async () => {}
+        await wallet.page.unroute(base)
+      } else await pickTakeaway(live(wallet),move)
       remaining -= move
       const expected = "0x"+Buffer.from([remaining,1-seat]).toString("hex")
       for (const participant of players) {
@@ -248,7 +362,7 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
         await peer.page.getByLabel("Live move bytes (hex)").waitFor()
       }
     }
-    assert.equal(author.requests.filter(method=>method==="eth_signTypedData_v4").length,3)
+    assert.equal(author.requests.filter(method=>method==="eth_signTypedData_v4").length,5,"three moves, one declined and one refused")
     assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,2)
     await peer.page.goto(new URL("/#/games",peerHost.url).href)
     await peer.button("Play").click()

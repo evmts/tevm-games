@@ -96,6 +96,8 @@ export effect function makeRelay(config: NetworkConfig, builtins?: Builtins) {
       if (sameMove(taken, event)) return try reply(200, { status: "duplicate" })
       return try reply(409, conflict)
     }
+    // The sender has read further than this log reaches. The move may be good, so this is not a refusal.
+    if (event.turn > stream.events.length + 1) return try reply(409, conflict)
 
     // Channel.accept checks the head link, the seat's EIP-712 signature and the WASM transition.
     // The stored module was verified against the pinned hash when the match entered the store.

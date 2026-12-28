@@ -7,7 +7,7 @@ import {
   makeCatalog, makeLobbyWatch, zkAvailable, readFee, readAddress, readGame,
   verifyOpening, verifyPublication, verifyRules, type Builtins
 } from "./lobby.vibe"
-import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
+import { moveOf, parseWire, signatureOf, verdictOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
 
 const failed = (message: string) => new NetworkError({code:"match", message})
 /** The hub gave no answer. A move that was being sent may still have arrived. */
@@ -56,6 +56,15 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
     if (reply.status !== 200) throw failed("The game hub refused the request (" + reply.status + ").")
     return try parseJson(reply.body)
   }
+  /** Post one signed move. Fails with "refused" only when the hub itself says no to this move. */
+  effect function post(matchId: string, event: WireEvent) {
+    const request = {method:"POST", path:"/matches/" + matchId + "/events", body:try stringifyJson(event)}
+    const reply = try Effect.tryPromise({ try: () => send(request), catch: () => offline("Game hub is offline.") })
+    const verdict = try verdictOf(reply)
+    if (verdict === "conflict") throw new NetworkError({code:"conflict", message:"Another move holds that turn, or the table moved on."})
+    if (verdict === "refused") throw new NetworkError({code:"refused", message:"The game hub refused the move (" + reply.status + ")."})
+    if (verdict === "unknown") throw offline("The game hub did not say whether it recorded the move (" + reply.status + ").")
+  }
   effect function inspect(game: string, matchId: string) {
     const id = try gameIdOf(config, matchId)
     const opened = try verifyOpening(config, try watch.refresh(), id, catalog)
@@ -83,13 +92,19 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
     }))}
     return {frame,archive,runtime:opened.rules.runtime}
   }
-  effect function prepare(game: string, matchId: string, seat: number, data: Hex) {
+  /** A move to sign, and `verify`, which fails unless the seat signed exactly that move. */
+  effect function draft(game: string, matchId: string, seat: number, data: Hex) {
     const {opened, frame} = try inspect(game, matchId)
     const {move} = try propose(opened.rules, frame, seat, data)
     const statement = moveMessage(opened.opening,move)
-    return {move, typedData:{...statement, types:{...statement.types, EIP712Domain:[
+    const verify = (event: WireEvent) => accept(opened.opening, opened.rules, frame, move, signatureOf(event.signature))
+    return {move, verify, typedData:{...statement, types:{...statement.types, EIP712Domain:[
       {name:"name",type:"string"},{name:"version",type:"string"},{name:"chainId",type:"uint256"},{name:"verifyingContract",type:"address"}
     ]}}}
+  }
+  effect function prepare(game: string, matchId: string, seat: number, data: Hex) {
+    const {move, typedData} = try draft(game, matchId, seat, data)
+    return {move, typedData}
   }
   effect function submit(game: string, matchId: string, input: unknown) {
     const event = try parseWire(input)
@@ -100,7 +115,7 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
       throw new NetworkError({code:"conflict", message:"Another move holds that turn."})
     }
     try accept(opened.opening,opened.rules,frame,moveOf(event),signatureOf(event.signature))
-    try relay({method:"POST",path:"/matches/" + matchId + "/events",body:try stringifyJson(event)})
+    try post(matchId, event)
     return "Recorded."
   }
   effect function witness(game: string, matchId: string) {
@@ -164,5 +179,5 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
     }
     return found
   }
-  return {observe, transcript, prepare, submit, witness, settlement, create, join, tables}
+  return {observe, transcript, draft, prepare, submit, witness, settlement, create, join, tables}
 }

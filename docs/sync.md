@@ -197,7 +197,18 @@ Outcomes are saved with the match and stay until you call `dismiss()`.
 
 ## In Base Arcade
 
-Paid tables use the same rule through `fateOf`. The browser saves a signed move before it reaches the hub. Lines and Takeaway send it again automatically, including after a reload. In an authored game, submit the same move again. In both cases the wallet does not ask twice, and the page refuses a different move for a turn that is already signed. A player who signed two moves for one turn would leave the hub to choose between them.
+Paid tables use the same rule through `fateOf`. The browser saves a signed move before it reaches the hub. Every table sends it again by itself while its page is open, including after a reload. The wallet does not ask twice, and the page refuses a different move for a turn that is already signed. At an authored table the board also shows the move while the wallet is still asking. If you decline, the move leaves the board. A player who signed two moves for one turn would leave the hub to choose between them.
+
+What the page does with each answer:
+
+| Answer to a sent move | Result |
+| --- | --- |
+| `200` with `status` `appended` or `duplicate` | The move is recorded. |
+| `409` | The page reads the log. If another move holds the turn, yours is dropped and the page says which move won. |
+| `400`, `413` or `422` with the hub's code `event`, `too-large` or `move` | The move is dropped and the page says that the hub refused it. |
+| Anything else, such as a timeout, a `5xx` or a page from a proxy | Nothing is decided. The page sends the same bytes again. |
+
+If the hub returns an older log than the browser has seen, the saved move stays. At an authored table, the page asks for no new signature until the hub catches up.
 
 ## Limits
 

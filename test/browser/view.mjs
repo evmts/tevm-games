@@ -25,7 +25,8 @@ export async function boardPixels(page, scope = page, minColours = 3) {
   const canvas = scope.locator("[data-stage] canvas")
   await canvas.waitFor()
   await page.evaluate(()=>window.__nextFrames?.(2) ?? new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
-  const screen = await canvas.screenshot({scale:"css"})
+  // The floating Commands button can cover a corner of the canvas. It is not part of the board.
+  const screen = await canvas.screenshot({scale:"css",style:".ac-trigger{visibility:hidden!important}"})
   const {colours,image} = await canvas.evaluate(async (element,base64)=>{
     const raw = Uint8Array.from(atob(base64),c=>c.charCodeAt(0))
     const bitmap = await createImageBitmap(new Blob([raw],{type:"image/png"}))

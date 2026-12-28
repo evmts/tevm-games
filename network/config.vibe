@@ -124,6 +124,10 @@ export function describe(cause: unknown): NetworkError {
     return new NetworkError({ code: fields["code"], message: text })
   }
   if (fields["code"] === 4001) return new NetworkError({ code: "declined", message: "The request was declined in the wallet." })
+  // The game or its interpreter could not run. That says nothing about the move.
+  if (tag === "InvalidGameCall" && (fields["reason"] === "unavailable" || fields["reason"] === "module")) {
+    return new NetworkError({ code: "runtime", message: `The game could not be run: ${text}.` })
+  }
   if (tag === "InvalidChannelEvent" || tag === "InvalidGameCall") return new NetworkError({ code: "move", message: `Move rejected: ${text}.` })
   if (tag === "WrongChain") return new NetworkError({ code: "wrong-chain", message: `The RPC endpoint is not Base (${BASE}).` })
   if (tag === "UnconfirmedLobbyHistory") return new NetworkError({ code: "unconfirmed", message: "Base has not confirmed the lobby history yet." })

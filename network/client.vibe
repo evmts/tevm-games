@@ -20,7 +20,7 @@ import {
   type MatchesPort, type MatchStream, type Quote, type Seat, type SeatGrant, type SignedEvent
 } from "./refs.vibe"
 import type { AuthoredSeat, OwnedSeat, WalletTables } from "../src/port.ts"
-import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
+import { moveOf, parseWire, signatureOf, verdictOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
 import { memoryOutbox, type Outbox } from "./outbox.ts"
 
 /** How the client reaches the hub. `fetchRelay(url)` in platform.ts is the HTTP one. */
@@ -387,12 +387,12 @@ export function makeClient(
     const response = try mapError(send({
       method: "POST", path: `/matches/${matchId}/events`, body: try stringifyJson(event)
     }), () => unanswered)
-    if (response.status === 200) {
+    const verdict = try verdictOf(response)
+    if (verdict === "recorded") {
       try signed.clear(matchId)
       return
     }
-    if (response.status >= 500 || response.status === 408 || response.status === 429) throw unanswered
-    if (response.status === 409) {
+    if (verdict === "conflict") {
       // Read which move holds the turn. It may be this one, from an earlier attempt.
       try mapError(pull(matchId, live), () => unanswered)
       const holder = live.events[event.turn - 1]
@@ -401,6 +401,7 @@ export function makeClient(
       if (holder.seat === event.seat && holder.moveData === event.data) return
       throw fail("conflict", "Another move already holds this turn.")
     }
+    if (verdict === "unknown") throw unanswered
     try signed.clear(matchId)
     try refuse(response)
   }

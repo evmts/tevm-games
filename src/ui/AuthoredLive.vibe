@@ -12,7 +12,9 @@ schema TableRow { matchId: string; label: string; open: boolean; seat: number; f
 schema TableView {
   matchId: string; phase: string; seat: number; seat0: string; seat1: string
   state: string; scene: string; turn: number; result: number; note: string
+  waiting: string; lost: string
 }
+schema Preview { matchId: string; turn: number; scene: string }
 schema ChargeView { kind: string; subject: string; fee: string; wei: string; to: string }
 schema Overview { account: string; publication: string; tables: ReadonlyArray<TableRow>; pending: string; matchId: string }
 
@@ -32,6 +34,8 @@ const AuthoredLiveModel = Schema.Struct({
   table: Schema.NullOr(TableView),
   data: Schema.String,
   signing: Schema.Boolean,
+  /** The board after the move the wallet is showing. It counts only at the turn it was drawn for. */
+  preview: Schema.NullOr(Preview),
   /** Why the open table could not be read. Cleared by the next reading. */
   fault: Schema.String,
   error: Schema.String
@@ -57,8 +61,10 @@ const AuthoredLiveMessage = UiSchema.TaggedEnum({
   FailedReadTable: { matchId: Schema.String, reason: Schema.String },
   UpdatedMove: { data: Schema.String },
   ClickedSign: {data: Schema.String},
+  SucceededDrawMove: { preview: Preview },
+  FailedDrawMove: {},
   SucceededSignMove: { table: TableView },
-  FailedSignMove: { reason: Schema.String }
+  FailedSignMove: { matchId: Schema.String, reason: Schema.String }
 })
 type AuthoredLiveMessage = typeof AuthoredLiveMessage.Type
 const Msg = AuthoredLiveMessage
@@ -113,7 +119,18 @@ class SignMove extends Command.Service<SignMove>()("arcade/SignMove", {
   static readonly layer = this.toLayer(effect ({ matchId, data }) => {
     return try Effect.tryPromise({ try: async () => liveBridge().move(matchId, data), catch: reasonOf })
       .pipe(Effect.map(table => Msg.SucceededSignMove({ table })),
-        Effect.catch(reason => Effect.succeed(Msg.FailedSignMove({ reason }))))
+        Effect.catch(reason => Effect.succeed(Msg.FailedSignMove({ matchId, reason }))))
+  })
+}
+
+class DrawMove extends Command.Service<DrawMove>()("arcade/DrawMove", {
+  args: { matchId: Schema.String, data: Schema.String }, success: AuthoredLiveMessage, mode: "switch"
+}) {
+  static readonly layer = this.toLayer(effect ({ matchId, data }) => {
+    return try Effect.tryPromise({ try: async () => liveBridge().preview(matchId, data), catch: reasonOf })
+      .pipe(Effect.map(preview => Msg.SucceededDrawMove({ preview })),
+        // Signing the same move reports why it cannot be played.
+        Effect.catch(() => Effect.succeed(Msg.FailedDrawMove())))
   })
 }
 
@@ -122,7 +139,7 @@ export const AuthoredLiveNoDeps = Html.component({
 }).make({
   init: ($) => $.set({
     phase: "loading", busy: true, account: "", tables: [], pending: "", creating: false, createKind:"create", rules: "",
-    charge: null, paying: false, matchId: "", table: null, data: "0x", signing: false, fault: "", error: ""
+    charge: null, paying: false, matchId: "", table: null, data: "0x", signing: false, preview: null, fault: "", error: ""
   }).run(LoadTables.make({ action: "refresh" })),
   update: {
     SucceededLoadTables: ($, { overview }) => {
@@ -165,11 +182,12 @@ export const AuthoredLiveNoDeps = Html.component({
     ClickedTable: ($, { matchId }) =>
       $.evolve({ matchId, table: null, creating: false, charge: null, data: "0x", fault: "", error: "" })
         .run(ReadTable.make({ matchId, wait: 0 })),
-    ClickedLeave: ($) => $.evolve({ matchId: "", table: null, busy: true, signing: false, fault: "", error: "" })
+    // A wallet that is still asking keeps `signing`, so no other table can ask for a second move.
+    ClickedLeave: ($) => $.evolve({ matchId: "", table: null, busy: true, fault: "", error: "" })
       .run(LoadTables.make({ action: "leave" })),
     SucceededReadTable: ($, { table }) => {
       if (table.matchId !== $.model.matchId) return $.model
-      const next = $.evolve({ table: () => table, fault: "" })
+      const next = $.evolve({ table: () => table, fault: "", error: table.lost === "" ? $.model.error : table.lost })
       // A settled or refunded table never changes again.
       return closedPhase(table.phase)
         ? next
@@ -182,14 +200,18 @@ export const AuthoredLiveNoDeps = Html.component({
         : $.evolve({ fault: reason }).run(ReadTable.make({ matchId, wait: 5000 })),
     UpdatedMove: ($, { data }) => $.evolve({ data }),
     ClickedSign: ($, {data}) =>
-      $.model.signing || $.model.matchId === "" || $.model.table?.phase !== "playing" || $.model.table.seat < 0
+      $.model.signing || $.model.matchId === "" || $.model.table?.phase !== "playing" || $.model.table.seat < 0 || $.model.table.waiting !== ""
         ? $.model
-        : $.evolve({ signing: true, error: "" }).run(SignMove.make({ matchId: $.model.matchId, data })),
+        : $.evolve({ signing: true, preview: null, error: "" })
+          .run(DrawMove.make({ matchId: $.model.matchId, data })).run(SignMove.make({ matchId: $.model.matchId, data })),
+    SucceededDrawMove: ($, { preview }) => $.model.signing ? $.evolve({ preview: () => preview }) : $.model,
+    FailedDrawMove: ($) => $.model,
     SucceededSignMove: ($, { table }) =>
       table.matchId !== $.model.matchId
-        ? $.evolve({ signing: false })
-        : $.evolve({ signing: false, table: () => table, data: "0x", fault: "" }),
-    FailedSignMove: ($, { reason }) => $.evolve({ signing: false, error: reason })
+        ? $.evolve({ signing: false, preview: null })
+        : $.evolve({ signing: false, preview: null, table: () => table, data: "0x", fault: "", error: table.lost }),
+    FailedSignMove: ($, { matchId, reason }) =>
+      $.evolve({ signing: false, preview: null, error: matchId === $.model.matchId ? reason : $.model.error })
   },
   view: (h, m) => {
     const press = (label: string, message: AuthoredLiveMessage, disabled: boolean, tone: string) =>
@@ -213,10 +235,17 @@ export const AuthoredLiveNoDeps = Html.component({
     if (m.matchId !== "") {
       const table = m.table
       const seat = table === null ? -1 : table.seat
+      const waiting = table === null ? "" : table.waiting
+      const preview = m.signing && table !== null && m.preview !== null && m.preview.matchId === table.matchId && m.preview.turn === table.turn
+        ? m.preview.scene : ""
       const status = table === null ? "Reading the table from Base."
+        : table.phase === "offline" && waiting !== "" ? "Offline · your signed move " + waiting + " is saved here. It is sent when the connection returns."
+        : table.phase === "offline" && table.note !== "" ? table.note
         : table.phase === "offline" ? "Offline · signed moves replayed on this device."
         : table.phase === "waiting" ? "Waiting for a second player to join."
         : table.phase === "opening" ? "Base is confirming this table. " + table.note
+        : waiting !== "" ? "Your move " + waiting + " is signed and saved. Sending it again."
+        : table.phase === "playing" && m.signing ? "Confirm the move in your wallet."
         : table.phase === "playing" ? (seat < 0 ? "Live. You are watching." : "Live. Sign a move when it is your turn.")
         : table.phase === "finished" ? "Finished. The hub settles the result on Base."
         : table.phase === "settled" ? "Closed. This table is settled on Base."
@@ -224,11 +253,11 @@ export const AuthoredLiveNoDeps = Html.component({
       const outcome = table === null || table.result === 0 ? []
         : [h.p.children(table.result === 3 ? "Draw" : "Seat " + (table.result - 1) + " won")]
       const position = table === null || table.state === "" ? [] : [
-        ...Board(h, {scene: table.scene, seat, disabled: m.signing || table.phase !== "playing" || seat < 0,
+        ...Board(h, {scene: preview === "" ? table.scene : preview, seat, disabled: m.signing || waiting !== "" || table.phase !== "playing" || seat < 0,
           onPick: pick => Msg.ClickedSign({data: pick.data})}),
         h.h3.children("Signed state"),
         h.code.attr("data-live-state", "").children(table.state),
-        h.p.class("muted").children(table.turn + " signed moves"),
+        h.p.class("muted").children(table.turn + (table.turn === 1 ? " signed move" : " signed moves") + (waiting === "" ? "" : ", 1 waiting")),
         ...outcome
       ]
       const seats = table === null ? [] : [
@@ -239,7 +268,7 @@ export const AuthoredLiveNoDeps = Html.component({
         : seat >= 0 ? [
           h.label.children("Live move bytes (hex)", h.input.value(m.data).on("input", ({ value }) => Msg.UpdatedMove({ data: value }))),
           h.div.class("row").children(
-            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign({data: m.data}), m.signing, "btn btn-primary")
+            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign({data: m.data}), m.signing || waiting !== "", "btn btn-primary")
           )
         ]
         : m.account === "" ? [h.div.class("row").children(connect())]
@@ -320,5 +349,5 @@ export const AuthoredLiveNoDeps = Html.component({
 })
 
 export const AuthoredLive = AuthoredLiveNoDeps.pipe(Component.provide(
-  Layer.mergeAll(LoadTables.layer, QuoteFee.layer, PayFee.layer, ReadTable.layer, SignMove.layer)
+  Layer.mergeAll(LoadTables.layer, QuoteFee.layer, PayFee.layer, ReadTable.layer, DrawMove.layer, SignMove.layer)
 ))

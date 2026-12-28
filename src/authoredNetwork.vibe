@@ -5,12 +5,13 @@ import {
 } from "@tevm/effect"
 import { request as wallet } from "voltaire-effect/transport"
 import { confirmReceipt, receiptPhase } from "../network/finality.vibe"
+import { accept, propose, type Frame, type Opening } from "../channel/Channel.vibe"
 import { replayArchiveFrame, type ArchivedMatch } from "../channel/Journal.vibe"
 import { LOBBY_ABI } from "../network/abi.ts"
 import { participant } from "../network/agent.vibe"
 import { BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, type NetworkConfig } from "../network/config.vibe"
 import { readGame, uintField } from "../network/lobby.vibe"
-import { parseWire, type RelayRequest, type RelayResponse, type WireEvent } from "../network/wire.vibe"
+import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "../network/wire.vibe"
 import { memoryOutbox, type Outbox } from "../network/outbox.ts"
 
 // Paid live tables for any published game module. `game` is always the Keccak-256 of the
@@ -35,6 +36,7 @@ export interface TableRow {
 
 /** A table as the page shows it. `state` is empty until the signed stream has been verified. */
 export interface TableView {
+  /** The board to draw. It already shows `waiting`, when there is one. */
   readonly scene: string
   readonly matchId: string
   /** "waiting" | "opening" | "playing" | "finished" | "settled" | "refunded". */
@@ -50,6 +52,10 @@ export interface TableView {
   readonly result: number
   /** Why the signed state is not shown yet, when it is not. */
   readonly note: string
+  /** A move signed in this browser that the hub has not recorded, as hex, or "". `state` excludes it. */
+  readonly waiting: string
+  /** Why a move signed in this browser was not used, once, or "". */
+  readonly lost: string
 }
 
 export interface SavedTranscript {
@@ -59,15 +65,48 @@ export interface SavedTranscript {
   readonly count: number
 }
 
-export effect function offlineTable(game: string, matchId: string, saved: SavedTranscript) {
+/** A saved move that can still be played next, and the channel after it. */
+interface Waiting { readonly event: WireEvent; readonly frame: Frame }
+
+// Storage is untrusted. A saved move counts only when it is legal here and its seat signed it.
+effect function waitingAt(opening: Opening, runtime: Hex, frame: Frame, kept: unknown) {
+  effect function check() {
+    const event = try parseWire(kept)
+    const waiting: Waiting = {event, frame: try accept(opening, {runtime}, frame, moveOf(event), signatureOf(event.signature))}
+    return waiting
+  }
+  if (kept === null) return null
+  return check() catch effect (cause) => {
+    if (describe(cause).code === "runtime") throw cause
+    return null
+  }
+}
+
+/** Replay a table this device saved. `kept` is the move its outbox holds, or null. */
+export effect function offlineTable(game: string, matchId: string, saved: SavedTranscript, kept: unknown = null) {
   const {archive} = saved
   if (archive.opening.rulesHash !== game || archive.events.length !== saved.count) throw fail("journal","Saved channel does not match this game.")
   const frame = try replayArchiveFrame(matchId,archive,{runtime:saved.runtime})
   if (frame.head !== saved.head) throw fail("journal","Saved channel head does not match its signed moves.")
-  const view: TableView = {matchId,phase:"offline",seat:-1,seat0:archive.opening.seats[0],seat1:archive.opening.seats[1],
-    scene: (try projectBoard(saved.runtime, frame.state)) ?? "", state:frame.state,turn:frame.turn,result:frame.result,note:""}
+  const waiting = try waitingAt(archive.opening, saved.runtime, frame, kept)
+  // Without a wallet or Base, only a waiting move tells which seat is this player's.
+  const view: TableView = {matchId,phase:"offline",seat:waiting?.event.seat ?? -1,seat0:archive.opening.seats[0],seat1:archive.opening.seats[1],
+    scene: (try projectBoard(saved.runtime, (waiting?.frame ?? frame).state)) ?? "", state:frame.state,turn:frame.turn,result:frame.result,note:"",
+    waiting: waiting?.event.data ?? "", lost:""}
   return view
 }
+
+/**
+ * The board after `input`, from the state this device last verified. It asks no server and no
+ * wallet, so a page can draw the move before the player signs it. Fails when the rules refuse it.
+ */
+export effect function previewMove(saved: SavedTranscript, state: Hex, seat: number, input: string) {
+  if (!MOVE.test(input)) throw fail("move", "Enter the move as hex bytes, for example 0x02.")
+  const frame: Frame = {turn:saved.count,head:saved.head,state,result:0}
+  const next = try propose({runtime:saved.runtime}, frame, seat, input.toLowerCase() as Hex)
+  return (try projectBoard(saved.runtime, next.state)) ?? ""
+}
+
 export type ChargeRequest =
   | { readonly kind: "create"; readonly rules: string; readonly proof: 0 | 1 }
   | { readonly kind: "join"; readonly matchId: string }
@@ -220,76 +259,148 @@ export function liveTables(config: NetworkConfig, send: Send, outbox: Outbox = m
    * One reading of a table. The lobby record says who sits where and whether the table is
    * open, active or closed. The state comes from `participant.observe`, which verifies the
    * opening against Base and every relayed move against its seat's signature and the module.
+   *
+   * It also sends a signed move this browser still holds. That needs no wallet. `send` false reads only.
    */
-  effect function table(game: string, matchId: string, account: Address | null) {
+  effect function table(game: string, matchId: string, account: Address | null, send = true) {
     const record = try readGame(config, try gameIdOf(config, matchId), "latest")
     if (record.status === 0n || record.rulesCodeHash !== game) throw fail("match", "This table does not belong to this game.")
     const seats = { matchId, seat: seatOf(record.seats, account), seat0: record.seats[0], seat1: record.seats[1] }
     if (record.status === 1n) {
-      const waiting: TableView = { ...seats, phase: "waiting", scene: "", state: "", turn: 0, result: 0, note: "" }
+      const waiting: TableView = { ...seats, phase: "waiting", scene: "", state: "", turn: 0, result: 0, note: "", waiting: "", lost: "" }
       return {view:waiting,transcript:null}
     }
     const closed = record.status === 3n ? "settled" : record.status === 4n ? "refunded" : ""
+    // Read the saved move before the log. Another tab may record it in between, and then the log has it.
+    const kept = try sync(() => outbox.read(matchId))
     const seen = actions.transcript(game, matchId) catch (cause) => describe(cause).message
     if (typeof seen === "string") {
       // An active table is unreadable until Base's safe head covers its opening, and while the hub is away.
       const unread: TableView = {
         ...seats, phase: closed === "" ? "opening" : closed, scene: "", state: "", turn: 0, result: 0,
-        note: closed === "refunded" ? "" : seen
+        note: closed === "refunded" ? "" : seen, waiting: "", lost: ""
       }
       return {view:unread,transcript:null}
     }
-    const view: TableView = {
-      ...seats, phase: closed !== "" ? closed : seen.frame.result !== 0 ? "finished" : "playing",
-      scene: (try projectBoard(seen.runtime, seen.frame.state)) ?? "",
-      state: seen.frame.state, turn: seen.frame.turn, result: seen.frame.result, note: ""
+    const {opening, events} = seen.archive
+    let {frame, archive} = seen
+    let waiting = try waitingAt(opening, seen.runtime, frame, kept)
+    let lost = ""
+    if (waiting === null) {
+      if (kept !== null) lost = try decided(matchId, kept, events)
+    } else if (closed !== "") {
+      lost = "The table closed before your move was recorded: " + waiting.event.data + "."
+      try forget(matchId, waiting.event)
+      waiting = null
+    } else if (send) {
+      const {event} = waiting
+      const answer = try deliver(game, matchId, event)
+      if (answer === "recorded") {
+        // The hub took exactly this event, which was verified above. There is no need to read it back.
+        frame = waiting.frame
+        archive = {...archive, events: [...events, {
+          seq: event.turn - 1, seat: event.seat, moveData: event.data, signature: event.signature, signer: opening.seats[event.seat]
+        }]}
+        waiting = null
+      } else if (answer !== "unknown") {
+        lost = "Your move was not used: " + event.data + ". " + answer
+        waiting = null
+      }
     }
-    const transcript: SavedTranscript = {archive:seen.archive,runtime:seen.runtime,head:seen.frame.head,count:seen.frame.turn}
+    const view: TableView = {
+      ...seats, phase: closed !== "" ? closed : frame.result !== 0 ? "finished" : "playing",
+      scene: (try projectBoard(seen.runtime, (waiting?.frame ?? frame).state)) ?? "",
+      state: frame.state, turn: frame.turn, result: frame.result, note: "",
+      waiting: waiting?.event.data ?? "", lost
+    }
+    const transcript: SavedTranscript = {archive,runtime:seen.runtime,head:frame.head,count:frame.turn}
     return {view,transcript}
+  }
+
+  /** Forget `event`, unless another tab has saved a newer move since it was read. */
+  effect function forget(matchId: string, event: WireEvent | null) {
+    try sync(() => {
+      const now = outbox.read(matchId) as { readonly signature?: unknown } | null
+      if (event === null || now?.signature === event.signature) outbox.clear(matchId)
+    })
+  }
+
+  // A saved move that cannot be played next: the verified stream passed its turn, or it is damaged.
+  // A hub that lost part of its log can still take the move later, so that one stays saved.
+  effect function decided(matchId: string, kept: unknown, events: ArchivedMatch["events"]) {
+    const event = parseWire(kept) catch () => null
+    if (event !== null && event.turn > events.length + 1) return ""
+    try forget(matchId, event)
+    if (event === null) return ""
+    const holder = events[event.turn - 1]
+    if (holder === undefined) return "Your move was not used: " + event.data + ". It is not a valid signed move at this table."
+    if (holder.seat === event.seat && holder.moveData === event.data) return ""
+    return "Another device played this turn first: " + holder.moveData + ". Your move was not used: " + event.data + "."
+  }
+
+  /**
+   * Send a signed move once. "recorded" and a refusal are answers, and end the saved move. "unknown"
+   * is not one: the request may have arrived, or the hub may be behind, so the move stays saved.
+   */
+  effect function deliver(game: string, matchId: string, event: WireEvent) {
+    const answer = actions.submit(game, matchId, event) catch (cause) => {
+      const {code, message} = describe(cause)
+      return {code, message}
+    }
+    if (typeof answer !== "string" && answer.code !== "refused") return "unknown"
+    try forget(matchId, event)
+    return typeof answer === "string" ? "recorded" : answer.message
   }
 
   /**
    * Sign and submit one move as the seated account. The wallet opens once, for
-   * `eth_signTypedData_v4`. `participant.submit` verifies the signature against the seat
-   * before the hub sees it, so a move signed by another account is never relayed.
+   * `eth_signTypedData_v4`. A move signed by another account is refused here, before it is saved.
    *
-   * The signed move is saved before it is sent. While the hub has not answered, playing the same
-   * move sends the same signature again, and a different move for that turn is refused.
+   * The signed move is saved before it is sent. While the hub has not recorded it, `table` sends it
+   * again, playing the same move does not open the wallet, and another move for that turn is refused.
+   *
+   * `known` is how many moves this device has verified. A hub that returns fewer is behind, and the
+   * seat may have signed that turn already.
    */
-  effect function play(game: string, matchId: string, account: Address, input: string) {
+  effect function play(game: string, matchId: string, account: Address, input: string, known = 0) {
     if (!MOVE.test(input)) throw fail("move", "Enter the move as hex bytes, for example 0x02.")
     const record = try readGame(config, try gameIdOf(config, matchId), "latest")
     const seat = seatOf(record.seats, account)
     if (record.status !== 2n || seat < 0) throw fail("move", "This wallet holds no seat at an active table of this game.")
     try sameAccount(account)
-    const prepared = try actions.prepare(game, matchId, seat, input.toLowerCase() as Hex)
-    const kept = try sync(() => outbox.read(matchId))
-    const waiting = kept === null ? null : parseWire(kept) catch () => null
-    if (waiting !== null && waiting.previous === prepared.move.previous && waiting.seat === seat) {
-      if (waiting.data !== prepared.move.data) {
-        throw fail("signed", "You already signed " + waiting.data + " for this turn. Submit it again, or wait for the hub.")
-      }
-      try resend(game, matchId, waiting)
-      return try table(game, matchId, account)
+    const {move, typedData, verify} = try actions.draft(game, matchId, seat, input.toLowerCase() as Hex)
+    const behind = fail("behind", "The game hub is missing moves that this browser has seen. Play again when it has caught up.")
+    if (move.turn <= known) throw behind
+    /** The move already signed in this browser for the turn `move` wants or a later one, or null. */
+    const rivalOf = (kept: unknown) => {
+      const saved = kept as WireEvent | null
+      return saved !== null && (saved.previous === move.previous || saved.turn > move.turn) ? saved : null
     }
-    const signature = try wallet<string>("eth_signTypedData_v4", [account, try stringifyJson(prepared.typedData)])
-    const event = try parseWire({ ...prepared.move, signature })
-    try sync(() => outbox.save(matchId, event))
-    try resend(game, matchId, event)
-    return try table(game, matchId, account)
-  }
-
-  // Only an answer ends a saved move. Without one, it stays saved and the player is told so.
-  effect function resend(game: string, matchId: string, event: WireEvent) {
-    actions.submit(game, matchId, event) catch effect (cause) => {
-      const error = describe(cause)
-      if (error.code === "offline") {
-        throw fail("undelivered", "Your signed move is saved. Submit it again when the hub is back. The wallet will not ask twice.")
-      }
-      try sync(() => outbox.clear(matchId))
-      throw error
+    const same = (rival: WireEvent) => rival.turn === move.turn && rival.seat === seat && rival.data === move.data
+    const already = (rival: WireEvent) => rival.turn > move.turn
+      ? behind
+      : fail("signed", "Seat " + rival.seat + " already signed " + rival.data + " for this turn in this browser. It is sent again until the hub answers.")
+    // From here the move is safe, whatever a later request does.
+    const afterSigning = () => Effect.mapError(table(game, matchId, account), () =>
+      fail("undelivered", "Your move is signed and saved. It is sent again until the hub answers."))
+    const before = rivalOf(try sync(() => outbox.read(matchId)))
+    if (before !== null) {
+      if (!same(before)) throw already(before)
+      return try afterSigning()
     }
-    try sync(() => outbox.clear(matchId))
+    const signature = try wallet<string>("eth_signTypedData_v4", [account, try stringifyJson(typedData)])
+    const event = try parseWire({ ...move, signature })
+    try Effect.mapError(verify(event), () =>
+      fail("signer", "The wallet signed with an account that does not hold seat " + seat + ". The move was not sent."))
+    // While the wallet was open, another tab may have signed for this turn. The first one stands.
+    // Reading and saving in one step leaves no gap for a third.
+    const rival = try sync(() => {
+      const found = rivalOf(outbox.read(matchId))
+      if (found === null) outbox.save(matchId, event)
+      return found
+    })
+    if (rival !== null && !same(rival)) throw already(rival)
+    return try afterSigning()
   }
 
   return { discover, quote, pay, chargeStatus, table, play }

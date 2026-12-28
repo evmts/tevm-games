@@ -21,7 +21,7 @@ import { publishGame } from "../network/agent.vibe"
 import { connectNetwork } from "../network/client.vibe"
 import { nodeSqlite } from "../network/platform.ts"
 import { storedOutbox } from "../network/outbox.ts"
-import { liveTables } from "../src/authoredNetwork.vibe"
+import { liveTables, offlineTable, previewMove } from "../src/authoredNetwork.vibe"
 import { CustomTransport } from "voltaire-effect/transport"
 import { startWorker } from "./worker.mjs"
 import { serveRelay } from "../network/relay.vibe"
@@ -204,7 +204,13 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       t.diagnostic("A move never reaches the hub and the page reloads")
       const disk = device()
       let offline = false
-      const link = async request => { if (offline && request.method === "POST") throw new Error("offline"); return relay(request) }
+      let attempts = 0
+      const link = async request => {
+        if (!offline || request.method !== "POST") return relay(request)
+        // A proxy that answers in place of the hub says as little as no answer.
+        if (attempts++ % 2) return {status:403,body:"<html>Checking your browser</html>"}
+        throw new Error("offline")
+      }
       const before = await connect(accounts[seat], link, disk)
       offline = true
       await assert.rejects(before.matches.submit({matchId,seq,seat,moveData}), {code:"undelivered"})
@@ -246,6 +252,8 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       const draft = await invoke("match/prepare",{game,matchId,seat,move:"0x04"})
       const signature = await call("eth_signTypedData_v4",[accounts[1],JSON.stringify(draft.typedData)])
       const input = {game,matchId,event:{...draft.move,signature}}
+      const early = {...input.event,turn:input.event.turn+1}
+      assert.equal((await relay({method:"POST",path:`/matches/${matchId}/events`,body:JSON.stringify(early)})).status,409,"a hub that is behind does not refuse a move")
       // The relay is down for the first attempt. The same signed move goes through once it is back.
       outage = true
       await assert.rejects(invoke("match/submit",input))
@@ -378,20 +386,147 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   assert.equal((await scoped.call("match/observe",{game:custom,matchId:table.matchId})).frame.turn,1)
   t.diagnostic("An authored table keeps a signed move while the hub is away")
   const parsed = await Effect.runPromise(parseConfig(config))
-  const opponent = ManagedRuntime.make(Layer.mergeAll(chainLayer(parsed,platform), CustomTransport({
-    request: async ({method,params}) => { if (method === "eth_signTypedData_v4") prompts++; return method === "eth_accounts" ? [accounts[1]] : call(method,params) }
-  })))
-  t.after(() => opponent.dispose())
-  const disk = device(), asked = prompts
-  let away = true
-  const page = liveTables(parsed, async request => { if (away && request.method === "POST") throw new Error("offline"); return relay(request) }, disk)
-  const playAs = move => opponent.runPromise(page.play(custom,table.matchId,accounts[1],move))
-  await assert.rejects(playAs("0x04"), {code:"undelivered"})
-  await assert.rejects(playAs("0x05"), {code:"signed"})
-  away = false
-  assert.equal((await playAs("0x04")).view.turn,2)
-  assert.equal(prompts, asked + 1)
-  assert.equal(disk.read(table.matchId),null)
+  const id = table.matchId
+  /** One player's wallet. `opened` runs while it shows a move. `signer`, when set, signs in the account's place. */
+  const walletOf = account => {
+    const wallet = {opened: async () => {}}
+    wallet.runtime = ManagedRuntime.make(Layer.mergeAll(chainLayer(parsed,platform), CustomTransport({
+      request: async ({method,params}) => {
+        if (method === "eth_accounts") return [account]
+        if (method === "eth_signTypedData_v4") { prompts++; await wallet.opened(); return call(method,[wallet.signer ?? params[0],params[1]]) }
+        return call(method,params)
+      }
+    })))
+    t.after(() => wallet.runtime.dispose())
+    return wallet
+  }
+  const [hostWallet, guestWallet] = [walletOf(accounts[0]), walletOf(accounts[1])]
+  /** One browser tab. `hub.answer` and `hub.log`, when set, answer a sent move and a read instead of the hub. */
+  const tab = (wallet, account, disk, hub = {}) => {
+    const page = liveTables(parsed, request => (request.method === "POST" ? hub.answer : hub.log)?.(request) ?? relay(request), disk)
+    return {
+      hub,
+      play: (move, known) => wallet.runtime.runPromise(page.play(custom,id,account,move,known)),
+      read: (viewer = account) => wallet.runtime.runPromise(page.table(custom,id,viewer))
+    }
+  }
+  const away = async () => { throw new Error("offline") }
+  const blocked = async () => ({status:403,body:"<html>Checking your browser</html>"})
+  const shown = ({view}) => [view.turn,view.waiting,view.lost]
+  {
+    const disk = device(), asked = prompts
+    const phone = tab(guestWallet,accounts[1],disk,{answer:away})
+    const sent = await phone.play("0x04")
+    assert.deepEqual(shown(sent),[1,"0x04",""])
+    assert.equal(sent.view.phase,"playing")
+    assert.equal(sent.transcript.count,1,"a waiting move is not part of the confirmed history")
+    await assert.rejects(phone.play("0x05"), {code:"signed"})
+    phone.hub.answer = blocked
+    assert.deepEqual(shown(await phone.play("0x04")),[1,"0x04",""],"a proxy's answer says nothing about the move")
+    // The page reloads without a connection: the board comes from what the device saved.
+    const offline = await guestWallet.runtime.runPromise(offlineTable(custom,id,sent.transcript,disk.read(id)))
+    assert.deepEqual([offline.phase,offline.seat,offline.turn,offline.waiting],["offline",1,1,"0x04"])
+    const forged = {...disk.read(id),data:"0x05"}
+    const unproven = await guestWallet.runtime.runPromise(offlineTable(custom,id,sent.transcript,forged))
+    assert.deepEqual([unproven.seat,unproven.waiting],[-1,""],"a damaged save claims no seat")
+    // Another page of this browser sends it. It needs no wallet and no second signature.
+    const reloaded = tab(guestWallet,accounts[1],disk)
+    const arrived = await reloaded.read(null)
+    assert.deepEqual(shown(arrived),[2,"",""])
+    assert.deepEqual([arrived.transcript.count,arrived.transcript.archive.events[1].moveData],[2,"0x04"])
+    assert.deepEqual((await reloaded.read()).transcript,arrived.transcript,"the history built here equals the hub's")
+    assert.equal(prompts,asked+1)
+    assert.equal(disk.read(id),null)
+  }
+  t.diagnostic("Two tabs of an authored table sign one turn at once")
+  {
+    const disk = device()
+    const first = tab(hostWallet,accounts[0],disk,{answer:away}), second = tab(hostWallet,accounts[0],disk)
+    hostWallet.opened = async () => { hostWallet.opened = async () => {}; await first.play("0x00") }
+    await assert.rejects(second.play("0x05"), {code:"signed"})
+    assert.equal(disk.read(id).data,"0x00","the first signature stands")
+    assert.deepEqual(shown(await second.read()),[3,"",""])
+  }
+  t.diagnostic("Two devices sign different moves for one authored turn")
+  {
+    const disk = device()
+    const phone = tab(guestWallet,accounts[1],disk,{answer:away}), laptop = tab(guestWallet,accounts[1],device())
+    await phone.play("0x05")
+    assert.deepEqual(shown(await laptop.play("0x01")),[4,"",""])
+    phone.hub.answer = undefined
+    assert.deepEqual(shown(await phone.read()),[4,"","Another device played this turn first: 0x01. Your move was not used: 0x05."])
+    assert.deepEqual(shown(await phone.read()),[4,"",""],"the reason is given once")
+    assert.equal(disk.read(id),null)
+  }
+  t.diagnostic("The hub refuses an authored move, or records it and its answer is lost")
+  {
+    const disk = device()
+    const phone = tab(hostWallet,accounts[0],disk,{answer:async () => ({status:422,body:JSON.stringify({code:"move",message:"Move rejected."})})})
+    assert.deepEqual(shown(await phone.play("0x02")),[4,"","Your move was not used: 0x02. The game hub refused the move (422)."])
+    assert.equal(disk.read(id),null)
+    phone.hub.answer = async request => { await relay(request); throw new Error("connection reset") }
+    assert.deepEqual(shown(await phone.play("0x02")),[4,"0x02",""])
+    phone.hub.answer = () => assert.fail("a recorded move is not sent again")
+    assert.deepEqual(shown(await phone.read()),[5,"",""])
+    assert.equal(disk.read(id),null)
+    const {view,transcript} = await phone.read()
+    await assert.rejects(hostWallet.runtime.runPromise(previewMove(transcript,view.state,1,"0x02")),"a taken cell")
+    await assert.rejects(hostWallet.runtime.runPromise(previewMove(transcript,view.state,1,"6")),{code:"move"})
+    assert.equal(await hostWallet.runtime.runPromise(previewMove(transcript,view.state,1,"0x08")),"","this game draws no board")
+  }
+  t.diagnostic("Another account's signature, a hub that is behind and answers that decide nothing")
+  {
+    const disk = device()
+    const phone = tab(guestWallet,accounts[1],disk,{answer:() => assert.fail("nothing to send")})
+    guestWallet.signer = accounts[4]
+    await assert.rejects(phone.play("0x08"), {code:"signer"})
+    guestWallet.signer = undefined
+    assert.equal(disk.read(id),null,"a move its seat did not sign is never saved")
+
+    const asked = prompts
+    phone.hub.answer = away
+    assert.deepEqual(shown(await phone.play("0x08")),[5,"0x08",""])
+    // The hub answers from an older copy of its log, first one move behind and then two.
+    const behind = missing => async request => {
+      const answer = await relay(request), log = JSON.parse(answer.body)
+      return {...answer,body:JSON.stringify({...log,events:log.events.slice(0,-missing)})}
+    }
+    phone.hub.log = behind(1)
+    assert.deepEqual(shown(await phone.read()),[4,"",""])
+    phone.hub.log = behind(2)
+    await assert.rejects(phone.play("0x05"), {code:"behind"})
+    assert.equal(disk.read(id).data,"0x08","the later move stays saved")
+    // With nothing saved, only the count of moves this device has verified shows that the hub is behind.
+    const laptop = tab(guestWallet,accounts[1],device(),{log:behind(2),answer:() => assert.fail("nothing to send")})
+    await assert.rejects(laptop.play("0x05",5), {code:"behind"})
+    phone.hub.log = undefined
+
+    // Something in front of the hub answers the post, or the read that comes before it.
+    for (const answer of [
+      {status:200,body:"<html>Sign in to this network</html>"}, {status:400,body:"<html>Bad request</html>"},
+      {status:422,body:JSON.stringify({code:"rules",message:"The publication could not be read."})}
+    ]) {
+      phone.hub.answer = async () => answer
+      assert.deepEqual(shown(await phone.read()),[5,"0x08",""],answer.body)
+    }
+    let reads = 0
+    phone.hub.answer = () => assert.fail("the read before the post failed")
+    phone.hub.log = async request => reads++ ? {status:400,body:JSON.stringify({code:"event",message:"Malformed."})} : relay(request)
+    assert.deepEqual(shown(await phone.read()),[5,"0x08",""])
+    // A poll in another tab sends the move after this tab read the log and before it ends.
+    const poll = tab(guestWallet,accounts[1],disk)
+    phone.hub.log = async request => { phone.hub.log = undefined; const old = await relay(request); await poll.read(); return old }
+    const crossed = await phone.read()
+    assert.ok(crossed.view.turn === 6 || crossed.view.waiting === "0x08","the board never loses the move")
+    assert.deepEqual(shown(await phone.read()),[6,"",""])
+    assert.equal(prompts,asked+1)
+
+    // A saved move that nobody signed is dropped, and the player hears of it.
+    const last = (await phone.read()).transcript.archive.events.at(-1)
+    disk.save(id,{turn:7,previous:(await phone.read()).transcript.head,seat:0,data:"0x05",stateHash:"0x"+"00".repeat(32),result:0,signature:last.signature})
+    assert.match((await phone.read()).view.lost,/^Your move was not used: 0x05\./)
+    assert.equal(disk.read(id),null)
+  }
   assert.deepEqual(await p1.seats(),[])
   assert.deepEqual((await p1.lobbies.recover([])).authored,[
     {matchId:table.matchId,gameId:custom,seat:0,refundable:false}
