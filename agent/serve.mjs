@@ -1,3 +1,4 @@
+import { conversationPath } from "../worker/conversation-http.ts"
 import { nativeReleaseResponse } from "../worker/native-release.ts"
 import { createServer } from "node:http"
 import { access, readFile } from "node:fs/promises"
@@ -35,6 +36,11 @@ const server = createServer(async (req,res) => {
       }
       const reply = await host.network.relay({method:req.method,path:pathname.slice(4),body:body || null})
       res.writeHead(reply.status,{"content-type":"application/json"}); res.end(reply.body)
+      return
+    }
+    if (conversationPath(pathname)) {
+      res.writeHead(501,{"content-type":"application/json","cache-control":"no-store"})
+      res.end(JSON.stringify({error:"Agent chat needs the hosted arcade at games.tevm.sh. Here, choose Create to connect your agent over MCP."}))
       return
     }
     if (req.method !== "GET") return fail(405,"Only GET is supported.")

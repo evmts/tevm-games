@@ -209,7 +209,8 @@ async function listen(cfg){
      if(!cfgTurn.turn){await delay(2500);continue}
      const {turn,lease}=cfgTurn
      const abort=new AbortController()
-     const timeout=setTimeout(()=>abort.abort(),240000)
+     let timedOut=false
+     const timeout=setTimeout(()=>{timedOut=true;abort.abort()},240000)
      const renew=setInterval(()=>{void call(cfg,"conversation_renew",{turnId:turn.id,lease}).catch(()=>abort.abort())},45000)
      let saved
      try{
@@ -224,7 +225,8 @@ async function listen(cfg){
        await rm(receipt,{force:true})
        print("Answered",turn.id)
      }catch(e){
-       if(!saved && !abort.signal.aborted)await call(cfg,"conversation_respond",{turnId:turn.id,lease,text:"Your agent could not complete this turn. "+textOf(e),actions:[]}).catch(()=>{})
+       // A cancelled turn or a lost lease stays silent. A timeout is answered, or the turn would be leased and run again.
+       if(!saved && (timedOut || !abort.signal.aborted))await call(cfg,"conversation_respond",{turnId:turn.id,lease,text:timedOut?"Your agent did not answer within 4 minutes.":"Your agent could not complete this turn. "+textOf(e),actions:[]}).catch(()=>{})
        throw e
      }finally{clearTimeout(timeout);clearInterval(renew);abort.abort()}
    }catch(e){
