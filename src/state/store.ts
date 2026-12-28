@@ -8,15 +8,19 @@
  * result of replaying the canonical signed event stream through
  * `port.engine`, the same engine practice tables use.
  */
-import { byteHex, decode, describeMove, GAME_COPY, GAME_KINDS, optionsOf } from "../games.ts"
+import { fateOf } from "../../sync/sync.mjs"
+import { byteHex, decode, describeMove, GAME_COPY, GAME_KINDS, isPaidGame, optionsOf } from "../games.ts"
+import { decodeRecord, encodeRecord, parseRecordFile, recordFile, type MatchRecord } from "../record.ts"
 import {
   BASE_CHAIN_ID,
   type ArcadePort,
   type Chargeable,
   type Fee,
   type GameKind,
+  type GuestGrant,
   type Hex,
   type LobbySummary,
+  type MatchesPort,
   type MatchStream,
   type Quote,
   type ResultCode,
@@ -32,6 +36,7 @@ import type {
   CatalogView,
   ConfirmView,
   EndpointView,
+  GuestView,
   Intent,
   Load,
   MoveView,
@@ -46,6 +51,15 @@ export interface Platform {
   writeStorage(key: string, value: string | null): void
   applyTheme(theme: Theme): void
   copyText(text: string): Promise<void>
+  /** Put the open free table in the address, so a reload or a bookmark returns to it. */
+  showTable?(id: string | null): void
+  /** The page address without its fragment. Invitations are built on it. */
+  readonly origin?: string
+  /** The system share sheet, where the device has one. */
+  share?(link: string, text: string): Promise<void>
+  saveFile?(name: string, text: string): void
+  /** Asks for a text file. Null when the person closes the dialog. */
+  pickFile?(): Promise<string | null>
 }
 
 const THEME_KEY = "arcade.theme"
@@ -72,8 +86,12 @@ interface Confirm {
 interface Table {
   agentConfig: string | null
   readonly game: GameKind
-  /** `null` for a practice table. */
+  /** `null` for a practice table and for a free table. */
   readonly grant: SeatGrant | null
+  /** A free table or a record. `grant` is then `null`. */
+  guest: Guest | null
+  /** How many moves the board shows. `null` follows the latest one. */
+  shown: number | null
   phase: TableView["phase"]
   /** Practice: the current state. Live: the replay of every confirmed event. */
   head: Hex | null
@@ -88,14 +106,32 @@ interface Table {
   events: ReadonlyArray<SignedEvent>
   trail: Array<Hex>
   /** Live: the local player's move, applied locally, not yet in the stream. */
-  pending: { seq: number; seat: Seat; moveData: Hex; state: Hex } | null
+  pending: { seq: number; seat: Seat; moveData: Hex; state: Hex; delivery: "sending" | "waiting" } | null
   queue: Promise<void>
   stop: Unsubscribe | null
+}
+
+interface Guest {
+  role: GuestView["role"]
+  readonly matchId: string
+  readonly seat: Seat | null
+  copied: boolean
+  recordCopied: boolean
+  /** The rematch the opponent opened. */
+  next: Hex | null
+  opening: MatchStream["opening"]
+  joining: boolean
 }
 
 interface Waiter {
   readonly afterRev: number
   readonly resolve: (view: ArcadeView | null) => void
+}
+
+/** Rejections of `submit` that leave the move undecided. The stream decides it. */
+const undecided = (error: unknown): boolean => {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : null
+  return code === "undelivered" || code === "conflict"
 }
 
 const messageOf = (error: unknown): string =>
@@ -128,6 +164,8 @@ const sameEvent = (a: SignedEvent, b: SignedEvent): boolean =>
   a.moveData.toLowerCase() === b.moveData.toLowerCase() &&
   a.signature.toLowerCase() === b.signature.toLowerCase()
 
+const TABLE_ID = /^0x[0-9a-f]{32}$/
+
 const parseGrant = (raw: string | null): SeatGrant | null => {
   if (raw === null) return null
   try {
@@ -146,6 +184,8 @@ const parseGrant = (raw: string | null): SeatGrant | null => {
   }
   return null
 }
+
+const isPractice = (table: Table): boolean => table.grant === null && table.guest === null
 
 export class ArcadeStore {
   private rev = 0
@@ -182,6 +222,7 @@ export class ArcadeStore {
       game,
       name: GAME_COPY[game].name,
       rule: GAME_COPY[game].rule,
+      paid: isPaidGame(game),
       phase: "loading",
       cells: [],
       total: 0
@@ -195,8 +236,11 @@ export class ArcadeStore {
   // Public surface
   // -------------------------------------------------------------------------
 
-  /** Loads everything the first screen shows. Never rejects. */
-  async start(): Promise<void> {
+  /**
+   * Loads everything the first screen shows. Never rejects. `resume` false leaves the saved table
+   * alone, for a page that opens an invitation or a record instead.
+   */
+  async start(resume = true): Promise<void> {
     this.owned = listFromStorage(this.platform.readStorage(SAVED_SEATS_KEY)).flatMap(raw => {
       const grant = parseGrant(JSON.stringify(raw))
       return grant ? [{...grant, refundable:false}] : []
@@ -211,7 +255,9 @@ export class ArcadeStore {
       .filter((hash): hash is Hex => typeof hash === "string" && /^0x[0-9a-f]{64}$/i.test(hash))
     if (this.pendingCharges.length) this.route = "play"
     const grant = parseGrant(this.platform.readStorage(SEAT_KEY))
-    if (grant !== null) {
+    if (!resume) {
+      this.route = "play"
+    } else if (grant !== null) {
       this.route = "play"
       this.openLive(grant)
     } else {
@@ -219,7 +265,7 @@ export class ArcadeStore {
       if (saved !== null) {
         try {
           const record = JSON.parse(saved)
-          if (!GAME_KINDS.includes(record.game) || !Array.isArray(record.moves) || record.moves.length > 13) {
+          if (!GAME_KINDS.includes(record.game) || !Array.isArray(record.moves) || record.moves.length > 25) {
             throw new Error("Invalid practice record")
           }
           this.startPractice(record.game, record.moves)
@@ -299,7 +345,7 @@ export class ArcadeStore {
         break
       case "request-create-zk":
       case "request-create":
-        if (intent.game !== null) {
+        if (intent.game !== null && isPaidGame(intent.game)) {
           void this.requestCharge({ kind: "create-lobby", game: intent.game, proof: intent.kind === "request-create-zk" ? 1 : 0 }, intent.game)
         }
         break
@@ -325,7 +371,7 @@ export class ArcadeStore {
         if (intent.game !== null) this.startPractice(intent.game)
         break
       case "restart-practice":
-        if (this.table !== null && this.table.grant === null) this.startPractice(this.table.game)
+        if (this.table !== null && isPractice(this.table)) this.startPractice(this.table.game)
         break
       case "play-move":
         if (intent.move !== null) void this.playMove(intent.move)
@@ -341,6 +387,39 @@ export class ArcadeStore {
         break
       case "dismiss-notice":
         this.notice = null
+        break
+      case "open-guest":
+        if (intent.game !== null) void this.openGuest(intent.game, intent.move === 1 ? 1 : 0)
+        break
+      case "visit-guest":
+        if (intent.lobbyId !== null) void this.visitGuest(intent.lobbyId)
+        break
+      case "join-guest":
+        void this.joinGuest()
+        break
+      case "copy-invite":
+        void this.copyFrom("copied", this.inviteLink())
+        break
+      case "copy-record":
+        void this.copyFrom("recordCopied", this.recordLink())
+        break
+      case "share-invite":
+        void this.shareInvite()
+        break
+      case "rematch":
+        void this.rematch()
+        break
+      case "show-move":
+        if (this.table !== null && intent.move !== null) {
+          const count = this.movesOf(this.table)
+          this.table.shown = intent.move < 0 || intent.move >= count ? null : Math.trunc(intent.move)
+        }
+        break
+      case "open-record":
+        void this.pickRecord(intent.lobbyId)
+        break
+      case "save-record":
+        this.saveRecord()
         break
     }
     this.commit()
@@ -545,8 +624,8 @@ export class ArcadeStore {
     this.commit()
   }
 
-  private newTable(game: GameKind, grant: SeatGrant | null): Table {
-    this.closeTable()
+  private newTable(game: GameKind, grant: SeatGrant | null, keepPractice = false): Table {
+    this.closeTable(keepPractice)
     if (grant !== null) {
       this.platform.writeStorage(SEAT_KEY, JSON.stringify(grant))
       if (!this.owned.some(seat => seat.matchId === grant.matchId)) {
@@ -558,6 +637,8 @@ export class ArcadeStore {
       agentConfig: null,
       game,
       grant,
+      guest: null,
+      shown: null,
       phase: "loading",
       head: null,
       total: 0,
@@ -582,10 +663,12 @@ export class ArcadeStore {
     return table
   }
 
-  private closeTable(): void {
+  /** `keepPractice` leaves an unfinished practice game in storage. The next plain visit opens it again. */
+  private closeTable(keepPractice = false): void {
     this.table?.stop?.()
     if (this.table?.grant) this.platform.writeStorage(SEAT_KEY, null)
-    if (this.table && !this.table.grant) this.platform.writeStorage(PRACTICE_KEY, null)
+    if (this.table && isPractice(this.table) && !keepPractice) this.platform.writeStorage(PRACTICE_KEY, null)
+    if (this.table?.guest) this.platform.showTable?.(null)
     this.table = null
   }
 
@@ -634,9 +717,12 @@ export class ArcadeStore {
   }
 
   private openLive(grant: SeatGrant): void {
-    const table = this.newTable(grant.game, grant)
-    table.stop = this.port.matches.watch(
-      grant.matchId,
+    this.follow(this.newTable(grant.game, grant), grant.matchId, this.port.matches)
+  }
+
+  private follow(table: Table, matchId: string, matches: Pick<MatchesPort, "watch">): void {
+    table.stop = matches.watch(
+      matchId,
       (stream) => {
         // A queued replay must not clear an outage reported after this delivery.
         const interruption = table.interruption
@@ -646,7 +732,9 @@ export class ArcadeStore {
       },
       (error) => {
         if (this.table !== table || table.phase === "failed") return
-        table.interruption = { message: `Connection to the match was interrupted: ${messageOf(error)}` }
+        table.interruption = { message: table.guest === null
+          ? `Connection to the match was interrupted: ${messageOf(error)}`
+          : error instanceof Error && "code" in error ? messageOf(error) : "Connection lost. Reconnecting. Your place is saved." }
         this.commit()
       }
     )
@@ -654,8 +742,8 @@ export class ArcadeStore {
 
   /** Derives a live table's state from the canonical event stream. */
   private async replay(table: Table, stream: MatchStream, interruption: Table["interruption"]): Promise<void> {
-    const grant = table.grant
-    if (this.table !== table || grant === null || stream.matchId !== grant.matchId) return
+    const matchId = table.grant?.matchId ?? table.guest?.matchId
+    if (this.table !== table || matchId === undefined || stream.matchId !== matchId) return
     if (table.phase === "failed") return
     const events = stream.events
     if (events.some((event, index) => event.seq !== index)) {
@@ -695,7 +783,30 @@ export class ArcadeStore {
     table.head = head
     table.total = first.remaining
     table.result = result
-    if (table.pending !== null && events.length > table.pending.seq) table.pending = null
+    if (table.pending !== null) {
+      const { seq, seat, moveData } = table.pending
+      const fate = fateOf({ turn: seq, seat, data: moveData }, events, (event, move) =>
+        event.seat === move.seat && event.moveData === move.data)
+      if (fate.kind !== "open") table.pending = null
+      if (fate.kind === "conflict") {
+        table.error = `Another device played this turn first: ${describeMove(table.game, fate.winner.moveData)}. ` +
+          `Your move was not used: ${describeMove(table.game, moveData)}.`
+      }
+    }
+    const saved = stream.outbox
+    if (table.pending === null && saved && saved.seq === events.length && result === 0) {
+      const outcome = await this.port.engine.step(table.game, head, saved.seat, saved.moveData)
+      if (this.table !== table) return
+      if (outcome.ok && table.events === events && table.pending === null) {
+        table.pending = { ...saved, state: outcome.state, delivery: "waiting" }
+      }
+    }
+    if (table.guest !== null) {
+      table.guest.next = stream.next ?? null
+      table.guest.opening = stream.opening
+      // The last seat went to somebody else while this visitor was deciding.
+      if (table.guest.role === "visitor" && stream.opponentSeated) table.guest.role = "watcher"
+    }
     table.phase = result !== 0 ? "finished" : stream.opponentSeated ? "playing" : "waiting"
     this.commit()
   }
@@ -708,8 +819,9 @@ export class ArcadeStore {
     const decoded = decode(table.game, base)
     if (decoded === null) return
     const seat = decoded.turn
-    const grant = table.grant
+    const grant = table.grant ?? table.guest
     if (grant !== null && grant.seat !== seat) return
+    table.shown = null
     const moveData = byteHex(move)
     table.busy = true
     table.error = null
@@ -736,15 +848,19 @@ export class ArcadeStore {
         return
       }
       const seq = table.events.length
-      table.pending = { seq, seat, moveData, state: outcome.state }
+      table.pending = { seq, seat, moveData, state: outcome.state, delivery: "sending" }
       table.busy = false
       this.commit()
       try {
-        await this.port.matches.submit({ matchId: grant.matchId, seq, seat, moveData })
+        const matches = table.guest === null ? this.port.matches : this.guests()
+        await matches.submit({ matchId: grant.matchId, seq, seat, moveData })
       } catch (error) {
         if (this.table === table && table.pending?.seq === seq) {
-          table.pending = null
-          table.error = `Your move was not confirmed: ${messageOf(error)}`
+          if (undecided(error)) table.pending.delivery = "waiting"
+          else {
+            table.pending = null
+            table.error = `Your move was not confirmed: ${messageOf(error)}`
+          }
         }
       }
     } catch (error) {
@@ -755,6 +871,162 @@ export class ArcadeStore {
         this.commit()
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Free tables and records
+  // -------------------------------------------------------------------------
+
+  private guests() {
+    if (!this.port.guests) throw new Error("Free tables are not available here. Open the arcade in a browser.")
+    return this.port.guests
+  }
+
+  private seatGuest(game: GameKind, matchId: string, role: GuestView["role"], seat: Seat | null): Table {
+    const table = this.newTable(game, null, true)
+    table.guest = { role, matchId, seat, copied: false, recordCopied: false, next: null, opening: undefined, joining: false }
+    this.route = "play"
+    return table
+  }
+
+  private showGuest(grant: GuestGrant): void {
+    const table = this.seatGuest(grant.game, "guest:" + grant.id, grant.seat !== null ? "player" : grant.open ? "visitor" : "watcher", grant.seat)
+    this.platform.showTable?.(grant.id)
+    this.follow(table, "guest:" + grant.id, this.guests())
+  }
+
+  /** Runs one request of a free table and reports a failure as a notice. */
+  private async guestAction(work: () => Promise<GuestGrant>): Promise<void> {
+    if (this.liveInProgress()) {
+      this.notice = "Leave your live table before opening another one."
+      return this.commit()
+    }
+    const before = this.table
+    try {
+      const grant = await work()
+      // The player moved on while the request was away.
+      if (this.table !== before) return
+      this.showGuest(grant)
+      this.notice = null
+    } catch (error) {
+      this.notice = messageOf(error)
+      this.route = "play"
+    }
+    this.commit()
+  }
+
+  /** Opens a free table. A failure is the notice of the next snapshot. */
+  openGuest(game: GameKind, seat: Seat): Promise<void> {
+    return this.guestAction(() => this.guests().open(game, seat))
+  }
+
+  private async visitGuest(id: string): Promise<void> {
+    const wanted = id.toLowerCase()
+    if (this.table?.guest?.matchId === "guest:" + wanted) return
+    return this.guestAction(async () => {
+      if (!TABLE_ID.test(wanted)) throw new Error("This invitation is incomplete. Ask for the whole link.")
+      return this.guests().visit(wanted as Hex)
+    })
+  }
+
+  private async joinGuest(): Promise<void> {
+    const guest = this.table?.guest
+    if (!guest || guest.role !== "visitor" || guest.joining) return
+    guest.joining = true
+    await this.guestAction(() => this.guests().join(guest.matchId.slice(6) as Hex))
+    guest.joining = false
+    // Somebody else was faster. Look again, now as a watcher.
+    if (this.table?.guest === guest) {
+      const notice = this.notice
+      await this.guestAction(() => this.guests().visit(guest.matchId.slice(6) as Hex))
+      this.notice = notice
+      this.commit()
+    }
+  }
+
+  private async rematch(): Promise<void> {
+    const table = this.table
+    const guest = table?.guest
+    if (!table || !guest || guest.role !== "player" || table.phase !== "finished" || guest.joining) return
+    guest.joining = true
+    await this.guestAction(() => this.guests().rematch(guest.matchId))
+    guest.joining = false
+  }
+
+  private inviteLink(): string | null {
+    const guest = this.table?.guest
+    return guest && guest.role !== "record" ? `${this.platform.origin ?? ""}#/games/t/${guest.matchId.slice(6)}` : null
+  }
+
+  private recordOf(table: Table): MatchRecord | null {
+    const opening = table.guest?.opening
+    if (!table.guest || !opening || table.events.length === 0) return null
+    return {
+      table: table.guest.matchId.slice(6) as Hex, rulesHash: opening.rulesHash, seats: opening.seats,
+      moves: table.events.map((event) => ({ seat: event.seat, data: event.moveData, signature: event.signature }))
+    }
+  }
+
+  private recordLink(): string | null {
+    const record = this.table && this.recordOf(this.table)
+    return record ? `${this.platform.origin ?? ""}#/games/r/${encodeRecord(record)}` : null
+  }
+
+  private async copyFrom(flag: "copied" | "recordCopied", link: string | null): Promise<void> {
+    const guest = this.table?.guest
+    if (!guest || link === null) return
+    try {
+      await this.platform.copyText(link)
+      guest[flag] = true
+    } catch {
+      this.notice = "Copy failed. Select the link and copy it by hand."
+    }
+    this.commit()
+  }
+
+  private async shareInvite(): Promise<void> {
+    const link = this.inviteLink()
+    if (link === null || !this.table || !this.platform.share) return
+    // Closing the share sheet rejects. That is not a failure.
+    await this.platform.share(link, `Play ${GAME_COPY[this.table.game].name} with me. No account needed.`).catch(() => {})
+  }
+
+  private saveRecord(): void {
+    const table = this.table
+    const record = table && this.recordOf(table)
+    if (!table || !record || !this.platform.saveFile || !this.port.guests) return
+    this.platform.saveFile(`${table.game}-${record.table.slice(2, 10)}.json`, recordFile(record, this.port.guests.module(table.game)))
+  }
+
+  private async pickRecord(text: string | null): Promise<void> {
+    const source = text ?? await this.platform.pickFile?.() ?? null
+    if (source !== null) await this.openRecord(source)
+  }
+
+  async openRecord(text: string): Promise<void> {
+    if (this.liveInProgress()) {
+      this.notice = "Leave your live table before opening a record."
+      return this.commit()
+    }
+    const before = this.table
+    try {
+      const trimmed = text.trim()
+      const record = trimmed.startsWith("{") ? parseRecordFile(trimmed) : decodeRecord(trimmed.split("/").at(-1) ?? "")
+      const { game, stream } = await this.guests().replay(record)
+      if (this.table !== before) return
+      const table = this.seatGuest(game, stream.matchId, "record", null)
+      await this.replay(table, stream, null)
+      table.shown = 0
+      this.notice = null
+    } catch (error) {
+      this.notice = `This record does not replay. ${messageOf(error)}`
+      this.route = "play"
+    }
+    this.commit()
+  }
+
+  private movesOf(table: Table): number {
+    return isPractice(table) ? table.local.length : table.events.length
   }
 
   // -------------------------------------------------------------------------
@@ -793,20 +1065,51 @@ export class ArcadeStore {
               error: confirm.error
             },
       table: this.table === null ? null : this.buildTable(this.table),
+      guestTables: this.table === null ? this.guestList() : [],
+      canInvite: this.port.guests !== undefined,
       endpoint: this.endpoint,
       notice: this.notice
     }
   }
 
+  private guestList(): ArcadeView["guestTables"] {
+    return (this.port.guests?.list() ?? []).map((table) => ({
+      id: table.id,
+      gameName: GAME_COPY[table.game].name,
+      status: table.finished ? `Finished after ${table.moves} moves`
+        : table.waiting ? "Waiting for your friend"
+        : table.moves === 0 ? "Ready to start"
+        : `${table.moves} ${table.moves === 1 ? "move" : "moves"} played`
+    }))
+  }
+
+  private buildGuest(table: Table): GuestView | null {
+    const guest = table.guest
+    if (guest === null) return null
+    const finished = table.phase === "finished"
+    return {
+      role: guest.role,
+      link: this.inviteLink() ?? "",
+      copied: guest.copied,
+      canShare: this.platform.share !== undefined,
+      rematch: guest.role !== "player" || !finished ? "none" : guest.next === null ? "offer" : "ready",
+      record: this.recordLink(),
+      recordCopied: guest.recordCopied
+    }
+  }
+
   private buildTable(table: Table): TableView {
-    const shown = table.pending?.state ?? table.head
+    // Earlier positions come from the verified trail, so looking back never asks the host.
+    const past = table.shown === null ? undefined : table.trail[table.shown]
+    const shown = past ?? table.pending?.state ?? table.head
     const decoded = shown === null ? null : decode(table.game, shown)
-    const seat = table.grant?.seat ?? null
+    const seat = table.grant?.seat ?? table.guest?.seat ?? null
+    const onlooker = table.guest !== null && table.guest.role !== "player"
     const turn = decoded !== null && table.phase === "playing" ? decoded.turn : null
     const canMove =
-      turn !== null && !table.busy && table.pending === null && (seat === null || seat === turn)
+      turn !== null && !table.busy && table.pending === null && past === undefined && !onlooker && (seat === null || seat === turn)
     const moves: Array<MoveView> =
-      table.grant === null
+      isPractice(table)
         ? table.local.map((move, seq) => ({
             seq,
             seat: move.seat,
@@ -829,8 +1132,8 @@ export class ArcadeStore {
     }
     return {
       agentConfig: table.agentConfig,
-      matchId: table.grant?.matchId ?? null,
-      mode: table.grant === null ? "practice" : "live",
+      matchId: table.grant?.matchId ?? table.guest?.matchId ?? null,
+      mode: table.guest !== null ? "guest" : table.grant === null ? "practice" : "live",
       game: table.game,
       gameName: GAME_COPY[table.game].name,
       seat,
@@ -842,11 +1145,40 @@ export class ArcadeStore {
       options: canMove && decoded !== null ? optionsOf(table.game, decoded) : [],
       moves,
       result: table.result,
-      error: table.interruption?.message ?? table.error
+      error: table.interruption?.message ?? table.error,
+      guest: this.buildGuest(table),
+      shown: past === undefined ? null : table.shown
+    }
+  }
+
+  private guestStatus(table: Table, guest: Guest, turn: Seat | null): string {
+    const player = (seat: number) => guest.seat === null ? (seat === 0 ? "The first player" : "The second player")
+      : seat === guest.seat ? "You" : "Your opponent"
+    switch (table.phase) {
+      case "loading":
+        return "Opening the table."
+      case "waiting":
+        return guest.role === "player" ? "Waiting for your friend to open the link."
+          : guest.role === "visitor" ? "You’re invited. The other seat is yours." : "Waiting for a second player."
+      case "failed":
+        return "This table cannot continue."
+      case "finished": {
+        if (table.result === 3) return "Draw."
+        const name = player(table.result - 1)
+        return name === "You" ? "You win." : `${name} wins.`
+      }
+      case "playing":
+        if (table.pending !== null) {
+          return table.interruption ? "Your move is saved. It sends when you reconnect." : "Sending your move."
+        }
+        if (guest.role === "record") return "This match was not finished."
+        if (turn === null) return ""
+        return player(turn) === "You" ? "Your move." : `${player(turn)} to move.`
     }
   }
 
   private statusOf(table: Table, turn: Seat | null, seat: Seat | null): string {
+    if (table.guest !== null) return this.guestStatus(table, table.guest, turn)
     switch (table.phase) {
       case "loading":
         return "Setting up the table."
@@ -860,6 +1192,7 @@ export class ArcadeStore {
         return seat !== null && winner === seat ? "You win." : `Seat ${winner} wins.`
       }
       case "playing":
+        if (table.pending?.delivery === "waiting") return "Your move is signed and saved. Sending it again."
         if (table.pending !== null) return "Your move is pending confirmation."
         if (seat === null) return `Seat ${turn} to move.`
         return turn === seat ? `Your move. You hold seat ${seat}.` : `Seat ${turn} to move.`

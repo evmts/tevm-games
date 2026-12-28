@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url"
 const here = new URL("./", import.meta.url)
 const output = new URL("wasmi.wasm", here)
 const target = "wasm32-unknown-unknown"
+// Cargo's output, set only when this run builds. It replaces `output` once the checks pass.
+let built
 
 if (!process.argv.includes("--check")) {
   const manifest = fileURLToPath(new URL("Cargo.toml", here))
@@ -24,10 +26,10 @@ if (!process.argv.includes("--check")) {
   if (!/^name = "wasmi"\nversion = "0\.40\.0"$/m.test(readFileSync(new URL("Cargo.lock", here), "utf8"))) {
     throw new Error("Cargo.lock does not resolve wasmi to 0.40.0.")
   }
-  copyFileSync(resolve(targetDir, target, "release/tevm_game_runtime.wasm"), output)
+  built = resolve(targetDir, target, "release/tevm_game_runtime.wasm")
 }
 
-const bytes = readFileSync(output)
+const bytes = readFileSync(built ?? output)
 const module = new WebAssembly.Module(bytes)
 const imports = WebAssembly.Module.imports(module)
 if (imports.length) throw new Error("wasmi.wasm must have no imports, found " + imports.map(item => item.module + "." + item.name).join(", "))
@@ -35,4 +37,5 @@ const exported = new Set(WebAssembly.Module.exports(module).map(item => item.nam
 for (const name of ["memory", "runtime_abi", "runtime_module", "runtime_state", "runtime_data", "runtime_output", "runtime_run"]) {
   if (!exported.has(name)) throw new Error("wasmi.wasm does not export " + name + ".")
 }
+if (built) copyFileSync(built, output)
 console.log("runtime/wasmi.wasm: " + bytes.length + " bytes")

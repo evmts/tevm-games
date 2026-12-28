@@ -58,6 +58,8 @@ cd verify/lean && lake build
 
 ## SMT
 
+Volley (`games/volley.zig`) has SMT theorems and a native model test, [`test/zig/volley_model.zig`](../test/zig/volley_model.zig). It has no Lean model, so the Lean differential does not cover it.
+
 ```sh
 python3 verify/smt/run_smt_suite.py               # pins, proof files, solver
 python3 verify/smt/run_smt_suite.py --check       # pins and proof files only
@@ -65,7 +67,7 @@ python3 verify/smt/run_smt_suite.py --self-test   # the suite must fail on drift
 python3 verify/smt/run_smt_suite.py --list
 ```
 
-The generator holds 30 theorems and writes one file per theorem into [`smt/proofs/`](smt/proofs). Each file asserts the hypotheses and the negation of the claim, so Z3 must answer `unsat`. Each theorem with hypotheses has a companion in `smt/proofs/vacuity/` that asserts only the hypotheses and must answer `sat`.
+The generator holds 34 theorems and writes one file per theorem into [`smt/proofs/`](smt/proofs). Each file asserts the hypotheses and the negation of the claim, so Z3 must answer `unsat`. Each theorem with hypotheses has a companion in `smt/proofs/vacuity/` that asserts only the hypotheses and must answer `sat`.
 
 Machine integers are bit-vectors of their real width. The `GameLobby` ledger theorems use linear integer arithmetic over `0..2^256-1` and state the range fact for every checked operation, because Z3 4.8 does not finish 256-bit adder equivalences reliably.
 

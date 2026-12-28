@@ -14,7 +14,7 @@ export default Alchemy.Stack("tevm-games", { providers: Cloudflare.providers(), 
     bundle: false,
     compatibility: { date: "2026-10-01" },
     assets: { directory: "./dist", runWorkerFirst: ["/api/*","/downloads/*"] },
-    env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub"), CONVERSATIONS: Cloudflare.DurableObject("ArcadeConversations") }
+    env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub"), TABLES: Cloudflare.DurableObject("GuestTable"), CONVERSATIONS: Cloudflare.DurableObject("ArcadeConversations") }
   })
   return { url: site.url }
 }))

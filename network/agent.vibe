@@ -10,6 +10,8 @@ import {
 import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
 
 const failed = (message: string) => new NetworkError({code:"match", message})
+/** The hub gave no answer. A move that was being sent may still have arrived. */
+const offline = (message: string) => new NetworkError({code:"offline", message})
 type Send = (request: RelayRequest) => Promise<RelayResponse>
 
 /**
@@ -49,7 +51,8 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
   const watch = makeLobbyWatch(config)
   const catalog = makeCatalog(config, builtins)
   effect function relay(request: RelayRequest) {
-    const reply = try Effect.tryPromise({ try: () => send(request), catch: () => failed("Game hub is offline.") })
+    const reply = try Effect.tryPromise({ try: () => send(request), catch: () => offline("Game hub is offline.") })
+    if (reply.status >= 500 || reply.status === 408 || reply.status === 429) throw offline("The game hub did not answer (" + reply.status + ").")
     if (reply.status !== 200) throw failed("The game hub refused the request (" + reply.status + ").")
     return try parseJson(reply.body)
   }
@@ -94,7 +97,7 @@ export function participant(config: NetworkConfig, send: Send, builtins?: Builti
     const taken = events[event.turn - 1]
     if (taken !== undefined) {
       if ((try stringifyJson(taken)) === (try stringifyJson(event))) return "Recorded."
-      throw failed("Another move holds that turn.")
+      throw new NetworkError({code:"conflict", message:"Another move holds that turn."})
     }
     try accept(opened.opening,opened.rules,frame,moveOf(event),signatureOf(event.signature))
     try relay({method:"POST",path:"/matches/" + matchId + "/events",body:try stringifyJson(event)})

@@ -123,6 +123,50 @@ test("fuzz: 300+ randomized Lines playouts + adversarial mid-game illegal moves 
   assert.ok(outcomesSeen.has(1) && outcomesSeen.has(2) && outcomesSeen.has(3), "expected wins for both seats and draws")
 })
 
+test("fuzz: 300+ randomized Volley playouts against an independent model, with illegal cells and seats", () => {
+  const rng = makePrng(SEED ^ 0x3333)
+  const volley = hexToBytes(artifacts.volley.runtime)
+  const outcomesSeen = new Set()
+  let fullBoards = 0
+  const at = (cells, row, column) => row >= 0 && row < 5 && column >= 0 && column < 5 ? cells[row * 5 + column] : 0
+  // Walks outward from the last stone instead of scanning a list of lines.
+  const wonAt = (cells, cell) => [[0, 1], [1, 0], [1, 1], [1, -1]].some(([down, right]) => {
+    const row = Math.floor(cell / 5), column = cell % 5
+    let run = 1
+    for (const way of [1, -1]) {
+      for (let k = 1; at(cells, row + down * k * way, column + right * k * way) === cells[cell]; k++) run++
+    }
+    return run >= 4
+  })
+  for (let g = 0; g < PLAYOUTS_PER_GAME; g++) {
+    let state = runWasm(volley, ops.initial, EMPTY, 0, EMPTY).output
+    assert.deepEqual([...state], [...Array(25).fill(0), 5])
+    let row = null, winner = 0
+    for (let turn = 0; ; turn++) {
+      const seat = turn % 2
+      const open = [...Array(25).keys()].filter(cell => state[cell] === 0 && (row === null || Math.floor(cell / 5) === row))
+      const code = winner || (turn === 25 ? 2 : 0)
+      assert.deepEqual([...runWasm(volley, ops.result, state, 0, EMPTY).output], [code])
+      const legal = new Set(code === 0 ? open : [])
+      // Three random cells per turn keep the run short. The native model test probes all of them.
+      for (const cell of [rng.range(25), rng.range(25), 25 + rng.range(231)]) {
+        assert.equal(runWasm(volley, ops.step, state, seat, Uint8Array.from([cell])).ok, legal.has(cell))
+      }
+      assert.equal(runWasm(volley, ops.step, state, 1 - seat, Uint8Array.from([open[0] ?? 0])).ok, false)
+      if (code !== 0) { outcomesSeen.add(code); if (turn === 25 && winner === 0) fullBoards++; break }
+      const cell = open[rng.range(open.length)]
+      const cells = [...state.slice(0, 25)]
+      cells[cell] = seat + 1
+      row = cells.slice(cell % 5 * 5, cell % 5 * 5 + 5).includes(0) ? cell % 5 : null
+      state = runWasm(volley, ops.step, state, seat, Uint8Array.from([cell])).output
+      assert.deepEqual([...state], [...cells, row ?? 5])
+      if (wonAt(cells, cell)) winner = seat + 1
+    }
+  }
+  assert.ok(outcomesSeen.has(1) && outcomesSeen.has(2), "expected wins for both seats")
+  assert.ok(fullBoards > 0 || PLAYOUTS_PER_GAME < 100, "expected a full board")
+})
+
 test("fuzz: 300+ randomized Takeaway playouts + adversarial mid-game illegal moves (zero traps/OOB)", () => {
   const rng = makePrng(SEED ^ 0x2222)
   const winnersSeen = new Set()

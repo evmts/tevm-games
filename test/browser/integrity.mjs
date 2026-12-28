@@ -84,7 +84,7 @@ try {
   await scenario("clean build", async () => {}, async ({ page, url }) => {
     await page.goto(new URL("/#/games",url).href)
     await home(page).waitFor()
-    await page.getByRole("button", { name: "Practice" }).first().click()
+    await page.locator(".game", { has: page.getByRole("heading", { name: "Lines" }) }).getByRole("button", { name: "Practice" }).click()
     await page.locator('[data-move="0"]').waitFor()
     await page.locator("[data-stage] canvas").waitFor({ state: "visible" })
     const unpinned = await page.evaluate(() =>
@@ -113,7 +113,7 @@ try {
 
   await scenario("changed interpreter", file => appendFile(file(interpreter), SECTION), async ({ page, url, requests }) => {
     await page.goto(new URL("/#/games",url).href)
-    await page.getByRole("button", { name: "Practice" }).first().click({ timeout: 10000 }).catch(() => {})
+    await page.locator(".game", { has: page.getByRole("heading", { name: "Lines" }) }).getByRole("button", { name: "Practice" }).click({ timeout: 10000 }).catch(() => {})
     // The loader asks twice: once normally, once past the HTTP cache.
     await until(page, () => requests.filter(path => path === interpreter).length >= 2)
     await page.waitForTimeout(500)
@@ -127,7 +127,7 @@ try {
     await scenario(name, file => appendFile(file(path), change), async ({ page, url }) => {
       await page.goto(new URL("/#/games",url).href)
       await home(page).waitFor()
-      await page.getByRole("button", { name: "Practice" }).first().click()
+      await page.locator(".game", { has: page.getByRole("heading", { name: "Lines" }) }).getByRole("button", { name: "Practice" }).click()
       await page.locator('[data-move="0"]').waitFor()
       await page.locator("[data-stage][hidden]").waitFor({ state: "attached" })
       assert.equal(await page.locator("[data-stage] canvas").count(), 0, "the changed renderer draws nothing")

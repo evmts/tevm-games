@@ -167,7 +167,7 @@ try {
   console.log("PASS Chromium: offline restart after a win, command restart and ten damaged history cases.")
   await page.getByRole("link",{name:"Explore games"}).click()
   let before = await frames()
-  await page.getByRole("button",{name:"Practice"}).first().click()
+  await page.locator(".game",{has:page.getByRole("heading",{name:"Lines"})}).getByRole("button",{name:"Practice"}).click()
   await page.locator('[data-move="0"]').waitFor()
   await drawnSince(before)
   let lastBoard = await boardPixels()

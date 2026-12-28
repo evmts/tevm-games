@@ -6,6 +6,7 @@ import { homedir } from "node:os"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { openHost } from "./host.mjs"
+import { openGuestTables } from "./guest.mjs"
 
 const app = dirname(dirname(fileURLToPath(import.meta.url)))
 const directory = process.env.ARCADE_DATA_DIR || join(homedir(), ".tevm-games")
@@ -16,6 +17,7 @@ await access(new URL("index.html", files)).catch(() => {
   process.exit(1)
 })
 const host = await openHost(directory)
+const guests = await openGuestTables(directory)
 const types = { ".html":"text/html", ".js":"text/javascript", ".mjs":"text/javascript", ".css":"text/css", ".svg":"image/svg+xml",
   ".webmanifest":"application/manifest+json", ".wasm":"application/wasm", ".png":"image/png" }
 const server = createServer(async (req,res) => {
@@ -24,7 +26,7 @@ const server = createServer(async (req,res) => {
   if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== "http://" + authority)) return fail(403, "Unknown origin.")
 
   try {
-    const {pathname} = new URL(req.url, "http://" + authority)
+    const {pathname,search} = new URL(req.url, "http://" + authority)
     const release = nativeReleaseResponse(pathname,req.method)
     if (release) { res.writeHead(release.status,Object.fromEntries(release.headers)); res.end(await release.text()); return }
     if (/^\/api\/matches\/8453:0x[a-f0-9]{40}:[1-9][0-9]{0,17}(?:\/events)?$/.test(pathname)) {
@@ -43,7 +45,22 @@ const server = createServer(async (req,res) => {
       res.end(JSON.stringify({error:"Agent chat needs the hosted arcade at games.tevm.sh. Here, choose Create to connect your agent over MCP."}))
       return
     }
+    if (/^\/api\/tables\/0x[a-f0-9]{32}(?:\/(?:join|events|rematch))?$/.test(pathname)) {
+      let body = ""
+      for await (const chunk of req) {
+        body += chunk.toString()
+        if (body.length > 32768) return fail(413,"Request too large.")
+      }
+      const reply = await guests.handle({method:req.method,path:pathname.slice(4)+search,body:body || null})
+      res.writeHead(reply.status,{"content-type":"application/json","cache-control":"no-store"}); res.end(reply.body)
+      return
+    }
     if (req.method !== "GET") return fail(405,"Only GET is supported.")
+    if (pathname === "/downloads/replay.mjs") {
+      res.writeHead(200,{"content-type":"text/javascript","content-disposition":"attachment; filename=replay.mjs","x-content-type-options":"nosniff"})
+      res.end(await readFile(new URL("replay.mjs",import.meta.url)))
+      return
+    }
     if (pathname.startsWith("/api/")) {
       let value
       if (pathname === "/api/network" && host.network) value = host.network.settings
@@ -64,5 +81,5 @@ const server = createServer(async (req,res) => {
   } catch { fail(404,"Not found.") }
 })
 server.listen(Number(process.env.ARCADE_PORT || 4376),"127.0.0.1",()=>console.log("Arcade is running at http://127.0.0.1:" + server.address().port))
-async function stop() { server.closeAllConnections(); server.close(); await host.close() }
+async function stop() { server.closeAllConnections(); server.close(); await guests.close(); await host.close() }
 process.once("SIGINT",stop); process.once("SIGTERM",stop)

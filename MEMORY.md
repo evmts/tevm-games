@@ -10,13 +10,13 @@ The linter recomputes every number in this table and fails when one differs.
 
 | Metric | Count |
 | --- | ---: |
-| Source files scanned | **21** |
-| Audited `(file, scope)` entries | **99** |
-| Operations tracked | **385** |
-| Entries with `[FV]` | **32** |
-| Entries with `[FUZZ]` | **43** |
-| Entries with `[TEST]` | **97** |
-| Entries with `[ARG]` | **99** |
+| Source files scanned | **23** |
+| Audited `(file, scope)` entries | **112** |
+| Operations tracked | **422** |
+| Entries with `[FV]` | **35** |
+| Entries with `[FUZZ]` | **49** |
+| Entries with `[TEST]` | **110** |
+| Entries with `[ARG]` | **112** |
 
 Defects this audit found in shipped code: **0**. It found one test-harness race and one stale documented count, both fixed in the same change (see [Findings](#findings)).
 
@@ -42,7 +42,7 @@ A row must carry `[ARG]` and at least one of the first three tiers.
 
 Comments, string literals, Zig `test` blocks and Rust `#[cfg(test)]` modules are not scanned. A scope is the innermost enclosing function, `Outer.inner` when nested, or `<top>` outside any function. The `Ops` cell of a row is the exact count of each operation in that scope. Adding one cast, one write or one external call to an audited function changes the count and fails the linter.
 
-The three rule files `games/abi.zig`, `games/lines.zig` and `games/takeaway.zig` must contain no `heap` or `free` operation at all.
+The rule files `games/abi.zig`, `games/lines.zig`, `games/takeaway.zig` and `games/volley.zig` must contain no `heap` or `free` operation at all.
 
 ## Trust boundaries
 
@@ -86,7 +86,9 @@ The three rule files `games/abi.zig`, `games/lines.zig` and `games/takeaway.zig`
 | `test/operator.test.mjs` read a transaction receipt once, straight after `eth_sendTransaction`. Anvil 1.10.1 can answer before the block is readable, so the test failed on a null receipt. | Test-harness race | The test now polls for the receipt. |
 | `README.md` and `AGENTS.md` said the Foundry suite has 89 tests. `forge test --root contracts` runs 87. | Stale documented count | Both files quote the measured count. |
 
-The proofs, the differential fuzzer, the hostile-module fuzzer and the exhaustive Zig runs found no defect in `games/`, `runtime/`, `channel/` or `contracts/src/`.
+The Lean reference and the differential fuzzer cover Takeaway and Lines, not Volley. Volley has four SMT theorems and a native run against a bit-mask model instead.
+
+The proofs, the differential fuzzer, the hostile-module fuzzer and the native Zig runs found no defect in `games/`, `runtime/`, `channel/` or `contracts/src/`.
 
 ## Registry
 
@@ -111,6 +113,12 @@ Compiled to the modules in `generated/games.json`. No allocator, one static buff
 | `games/lines.zig` | `step` | `intCast:2, slice:1, write:1` | [FV] `verify/lean/TevmGamesVerify/Lines.lean`, `verify/smt/proofs/lines_step_preserves_wellformed.smt2`, `verify/smt/proofs/lines_mark_cast_in_range.smt2`; [FUZZ] `test/zig/lines_exhaustive.zig`, `test/differential.mjs`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | `filledCells` fixes the slice at nine bytes before any cell is read. `@intCast(seat)` and `@intCast(seat + 1)` run after `seat` is proved 0 or 1, and `board[cell]` is written after `cell < 9`. Every refusal returns before the single write. |
 | `games/takeaway.zig` | `initial` | `write:2` | [FV] `verify/lean/TevmGamesVerify/Takeaway.lean`; [FUZZ] `test/zig/takeaway_exhaustive.zig`, `test/differential.mjs`; [TEST] `test/games.test.mjs`; [ARG] | Writes `[13, 0]` to bytes 0 and 1 of the 4096-byte state region. Both indices are constants. |
 | `games/takeaway.zig` | `step` | `slice:1, write:2` | [FV] `verify/lean/TevmGamesVerify/Takeaway.lean`, `verify/smt/proofs/takeaway_step_u8_no_wrap.smt2`; [FUZZ] `test/zig/takeaway_exhaustive.zig`, `test/differential.mjs`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | `decode` requires exactly two bytes, a pile of at most 13 and a seat of 0 or 1. `remaining - take` and `1 - next_seat` cannot wrap because `take <= remaining` and `next_seat <= 1` are checked first. Both writes happen after every check. |
+| `games/volley.zig` | `<top>` | `export:5` | [FUZZ] `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | The five exports are the whole surface of the module. `checkGame` and `inspect` refuse a module with any other export, any import or a start function. |
+| `games/volley.zig` | `add` | `intCast:1, write:2` | [FUZZ] `test/zig/volley_model.zig`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | Runs only while compiling. It fills the 28 lines of four, and `@compileError` stops the build unless exactly 28 were found. The largest index is 24, so the cast to `u8` is exact, and a write past the array is a compile error. |
+| `games/volley.zig` | `filledCells` | `slice:1` | [FV] `verify/smt/proofs/volley_step_keeps_cells_and_row_wellformed.smt2`, `verify/smt/proofs/volley_step_keeps_counts_wellformed.smt2`; [FUZZ] `test/zig/volley_model.zig`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | The length must be 26 before `state[0..25]` or `state[25]` is read. A row byte above 5 returns before `rowOpen` uses it as an index. |
+| `games/volley.zig` | `initial` | `slice:1, write:2` | [FUZZ] `test/zig/volley_model.zig`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | Writes 25 zero cells and the row byte at index 25 of the 4096-byte state region. Every index is a constant or bounded by the constant slice. |
+| `games/volley.zig` | `rowOpen` | `slice:2` | [FV] `verify/smt/proofs/volley_step_keeps_cells_and_row_wellformed.smt2`, `verify/smt/proofs/volley_no_player_is_ever_stuck.smt2`; [FUZZ] `test/zig/volley_model.zig`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | Both callers pass a row of at most 4: `filledCells` has refused bytes above 5 and skipped 5, and `step` passes a remainder of 5. The slice ends at byte 25 at most, inside the 26 bytes `filledCells` required. |
+| `games/volley.zig` | `step` | `intCast:3, slice:1, write:2` | [FV] `verify/smt/proofs/volley_step_keeps_cells_and_row_wellformed.smt2`, `verify/smt/proofs/volley_step_keeps_counts_wellformed.smt2`, `verify/smt/proofs/volley_only_the_mover_can_own_a_line.smt2`; [FUZZ] `test/zig/volley_model.zig`, `test/fuzz.mjs`; [TEST] `test/games.test.mjs`; [ARG] | `filledCells` fixes the length at 26 first. `@intCast(seat)` and `@intCast(seat + 1)` run after `seat` is proved 0 or 1, `@intCast(next)` holds a remainder of 5, and `state[cell]` is written after `cell < 25`. Every refusal returns before the first write. |
 | `games/view.zig` | `View.step` | `slice:3, write:1` | [FV] `verify/lean/TevmGamesVerify/Abi.lean`; [TEST] `test/presentation.test.mjs`, `test/browser/view.mjs`; [ARG] | `abi.bounded` guarantees `state_len <= 4096` before the copy into the 4096-byte `canonical` buffer. A view is presentation only: no host hashes, signs or proves what it returns. |
 | `games/view.zig` | `put` | `slice:2, write:1` | [TEST] `test/presentation.test.mjs`, `test/browser/view.mjs`; [ARG] | A record is written only while `count < 128`, so it ends at byte 1024 at most, inside the 4096-byte workspace. The 129th shape sets `overflow`, which `step` reports as `BadState`. |
 | `games/takeaway-view.zig` | `<top>` | `export:5` | [TEST] `test/presentation.test.mjs`, `test/browser/view.mjs`; [ARG] | A view exports the same five functions as a game and is checked by the same `checkGame` before `attach-view.mjs` stores it. |
@@ -212,6 +220,13 @@ The SP1 guest replays a signed match in the same wasmi crate. Its proofs here ar
 | `prover/host/src/main.rs` | `claim_of` | `heap:1` | [TEST] `prover/test/witness.test.mjs`, `test/proof/verify.mjs`; [ARG] | Refuses public values that are not exactly five ABI words before it borrows any field from them. |
 | `prover/host/src/main.rs` | `parse_args.set` | `heap:1` | [TEST] `test/proof/verify.mjs`; [ARG] | Builds one error string when two actions are given. Command-line tooling that runs on the operator's machine. |
 | `prover/host/src/main.rs` | `run` | `heap:5` | [TEST] `test/proof/verify.mjs`; [ARG] | Copies the public values out of the SP1 SDK three times and builds two error strings. It compares the proof's public values with its own execution before it writes a proof. |
+| `prover/host/src/tests.rs` | `claim_checks_length_and_padding` | `unwrap:1` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. The unwrap is on a claim the test has just built with valid length and padding. |
+| `prover/host/src/tests.rs` | `execute_keeps_an_existing_proof_consistent` | `unwrap:5` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Each unwrap is a file operation in a directory the test created, where failure is a test failure. |
+| `prover/host/src/tests.rs` | `new` | `unwrap:1` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Creates a directory named after the process. `create_dir` fails instead of reusing one that exists. |
+| `prover/host/src/tests.rs` | `parse` | `heap:1` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Copies a few literal arguments into the parser under test. |
+| `prover/host/src/tests.rs` | `publish_replaces_the_whole_set` | `unwrap:5` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Each unwrap is a file operation in a directory the test created, where failure is a test failure. |
+| `prover/host/src/tests.rs` | `read_only_output_is_rejected_before_proving` | `unwrap:2` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Changes permissions only on a directory the test created, and restores them before the assertion. |
+| `prover/host/src/tests.rs` | `writable_check_leaves_nothing_behind` | `unwrap:2` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Each unwrap is a file operation in a directory the test created, where failure is a test failure. |
 
 ### 6. Board renderer (`renderer/`)
 

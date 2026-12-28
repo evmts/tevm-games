@@ -3,7 +3,7 @@ import { Command, Component, Head, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
 import { Html } from "@effect/ui/html"
 import type { HomeView, Intent } from "./store.ts"
-import { home, SYNC } from "./store.ts"
+import { home, SYNC, walletBusy } from "./store.ts"
 
 // The wallet home. The model is the store's view plus the library search field, which stays
 // in the component so typing never waits on the store. Every other press becomes an Intent;
@@ -313,7 +313,7 @@ export const HomeNoDeps = Html.component({
         h.div.class("row").children(
           press(reading ? "Refreshing" : wallet.error !== "" ? "Try again" : "Refresh balance", "", request("refresh"), reading),
           press(view.copied ? "Copied" : "Copy address", "", request("copy-address")),
-          press(wallet.action === "disconnect" ? "Disconnecting" : "Disconnect", "btn-quiet", request("disconnect"), wallet.action === "disconnect")
+          press(wallet.action === "disconnect" ? "Disconnecting" : "Disconnect", "btn-quiet", request("disconnect"), walletBusy(wallet.action))
         )
       ]
     }

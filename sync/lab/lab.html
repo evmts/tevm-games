@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arcade Sync lab</title>
+<meta name="description" content="Break the connection between two devices and a game hub, and watch every move end in one place.">
+<style>/* lab.css */</style>
+</head>
+<body>
+<header>
+  <p class="mark">Arcade Sync</p>
+  <h1>Break the connection. Keep the move.</h1>
+  <p class="lead">You hold one seat on two devices. Play on either, then cut, slow or reload it. The hub keeps one list of turns, and that list decides what happened to each move.</p>
+</header>
+
+<section class="stories" aria-label="Try a failure">
+  <button data-story="answer">The answer is lost</button>
+  <button data-story="reload">Reload while offline</button>
+  <button data-story="race">Two devices, one turn</button>
+  <button data-story="free" class="quiet">New game</button>
+  <p id="caption" role="status">Pick a failure to watch it, or play a cell.</p>
+</section>
+
+<main>
+  <article class="device" data-device="phone" aria-labelledby="phone-name"></article>
+  <div class="wire" data-wire="phone" aria-hidden="true"></div>
+  <section class="hub" aria-labelledby="hub-name">
+    <h2 id="hub-name">The hub</h2>
+    <p class="note">One move per turn, in order.</p>
+    <ol id="log"></ol>
+  </section>
+  <div class="wire" data-wire="laptop" aria-hidden="true"></div>
+  <article class="device" data-device="laptop" aria-labelledby="laptop-name"></article>
+</main>
+
+<footer>
+  <label for="delay">Each message takes <output id="delay-text" for="delay">0.6 s</output></label>
+  <input id="delay" type="range" min="0" max="3000" step="100" value="600">
+  <ul class="legend">
+    <li><svg viewBox="0 0 24 24"><circle class="you waiting" cx="12" cy="12" r="8"/></svg>Yours, waiting</li>
+    <li><svg viewBox="0 0 24 24"><circle class="you" cx="12" cy="12" r="8"/></svg>Yours, recorded</li>
+    <li><svg viewBox="0 0 24 24"><path class="rival" d="M6 6 18 18M18 6 6 18"/></svg>The rival</li>
+  </ul>
+</footer>
+
+<template id="device">
+  <div class="bar"><h2></h2><span class="link"></span></div>
+  <div class="board" role="group"></div>
+  <p class="state" role="status"></p>
+  <div class="outcomes"></div>
+  <div class="tools">
+    <button data-act="cut" aria-pressed="false">Cut connection</button>
+    <button data-act="lose" aria-pressed="false">Lose next answer</button>
+    <button data-act="reload">Reload page</button>
+  </div>
+</template>
+<script type="module">/* lab.mjs */</script>
+</body>
+</html>

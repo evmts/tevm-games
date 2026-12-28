@@ -46,11 +46,11 @@ pub enum Error {
     Module,
     /// `op`, `seat`, the state length or the move length is out of range.
     Input,
-    /// The game returned a negative value: it refuses this state or move.
+    /// `game_step` or `game_result` returned a negative value: it refuses this state or move.
     Rejected,
     /// The game trapped or ran out of fuel.
     Trap,
-    /// The game returned a length above 4096 or a result above 3.
+    /// The game returned a length above 4096, a result above 3, or a negative `game_initial`.
     Output,
 }
 
@@ -444,6 +444,7 @@ mod tests {
         start: bool,
         pages: (u8, u8),
         extra_export: bool,
+        initial: Vec<u8>,
         result: Vec<u8>,
     }
 
@@ -454,6 +455,8 @@ mod tests {
                 start: false,
                 pages: (2, 2),
                 extra_export: false,
+                // state[0] = 0; return 1
+                initial: vec![0x41, 0x80, 0x08, 0x41, 0x00, 0x3a, 0x00, 0x00, 0x41, 0x01],
                 // state[0] >= 3
                 result: vec![0x41, 0x80, 0x08, 0x2d, 0x00, 0x00, 0x41, 0x03, 0x4f],
             }
@@ -499,8 +502,7 @@ mod tests {
         out.extend(section(10, list(&[
             body(&[0x41, 0x01]),
             body(&[0x41, 0x80, 0x08]),
-            // state[0] = 0; return 1
-            body(&[0x41, 0x80, 0x08, 0x41, 0x00, 0x3a, 0x00, 0x00, 0x41, 0x01]),
+            body(&parts.initial),
             // if (seat != (state[0] & 1)) return -1; state[0] += 1; return 1
             body(&[
                 0x20, 0x01, 0x41, 0x80, 0x08, 0x2d, 0x00, 0x00, 0x41, 0x01, 0x71, 0x47, 0x04, 0x40, 0x41, 0x7f,
@@ -533,6 +535,8 @@ mod tests {
         assert_eq!(run(&module, OP_STEP, &[0; MAX_STATE + 1], 0, &[]), Err(Error::Input));
         assert_eq!(run(&module, OP_STEP, &[0], 0, &[0; MAX_MOVE + 1]), Err(Error::Input));
         assert_eq!(run(&module, OP_STEP, &[0], 256, &[1]), Err(Error::Input));
+        // Inputs are checked before the module.
+        assert_eq!(run(&[0; MAX_MODULE + 1], 3, &[], 0, &[]), Err(Error::Input));
     }
 
     #[test]
@@ -562,5 +566,8 @@ mod tests {
         // i32.const 4
         let module = game(Parts { result: vec![0x41, 0x04], ..Parts::default() });
         assert_eq!(run(&module, OP_RESULT, &[0], 0, &[]), Err(Error::Output));
+        // i32.const -1
+        let module = game(Parts { initial: vec![0x41, 0x7f], ..Parts::default() });
+        assert_eq!(run(&module, OP_INITIAL, &[], 0, &[]), Err(Error::Output));
     }
 }
