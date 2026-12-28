@@ -1,6 +1,8 @@
 import routing from "../deploy/domain/vercel.json" with {type:"json"}
 const productionWorkerOrigin = new URL(routing.rewrites[0].destination).origin
 const publicSite = "https://games.tevm.sh"
+/** The address people see. The site forwards to this Worker, so a request can arrive under either name. */
+export const publicOrigin = (origin: string) => origin === productionWorkerOrigin ? publicSite : origin
 
 /** Only opaque credentials cross the HTTP boundary. The sharded store never logs a request body. */
 export const tokenPattern = /^[A-Za-z0-9_-]{43}$/
@@ -83,7 +85,7 @@ export async function routeConversation(request: Request, namespace: DurableObje
   const started = Date.now()
   const url = new URL(request.url)
   const origin = request.headers.get("origin")
-  const appOrigin = url.origin === productionWorkerOrigin ? publicSite : url.origin
+  const appOrigin = publicOrigin(url.origin)
   if (origin !== null && origin !== url.origin && origin !== appOrigin && origin !== "tevm-game://local" && origin !== "null") return json({error:"Origin is not allowed"}, 403)
   let response: Response
   try {

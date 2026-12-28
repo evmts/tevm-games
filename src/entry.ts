@@ -1,6 +1,6 @@
 import { BrowserHost } from "@effect/ui/html"
 import { Effect, Layer, Scope } from "effect"
-import { browserPlatform } from "./platform.ts"
+import { browserPlatform, settleAddress } from "./platform.ts"
 import { installStore } from "./runtime.ts"
 import { watchStages } from "./stage/host.ts"
 import { SYNC } from "./state/types.ts"
@@ -8,6 +8,8 @@ import { ArcadeStore } from "./state/store.ts"
 import { Arcade } from "./ui/Arcade.vibe"
 import { connect } from "./wire.ts"
 
+settleAddress()
+window.addEventListener("hashchange", settleAddress)
 const root = document.getElementById("root")!
 const commands = import("./commands/palette.ts").then(({mountCommands})=>mountCommands())
 void commands.catch(() => { /* The arcade remains usable if the palette chunk failed to load. */ })

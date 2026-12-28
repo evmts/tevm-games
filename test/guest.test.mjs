@@ -413,3 +413,17 @@ test("the standalone crypto matches published vectors", () => {
   assert.equal(keccak256(Buffer.alloc(136, 0x61)).toString("hex"), "a6c4d403279fe3e0af03729caada8374b5ca54d8065329a3ebcaeb4b60aa386e")
   assert.equal(recover(Buffer.alloc(32), Buffer.alloc(65)), null)
 })
+
+test("the link of a rematch opens the seat it was made for, on that device only", async t => {
+  const table = await seated(t, "takeaway")
+  await playOut(table, "takeaway")
+  const { id } = await table.ana.port.rematch(table.id)
+  // Ben never saw the button. He opens the address Ana sent.
+  assert.deepEqual(await table.ben.port.visit(id), { id, game: "takeaway", seat: 0, open: false })
+  assert.deepEqual(await device(table.tables.handle).port.visit(id), { id, game: "takeaway", seat: null, open: false })
+  const ben = follow(table.ben.port, "guest:" + id)
+  t.after(() => ben.stop())
+  await ben.when(stream => stream.opponentSeated)
+  await table.ben.port.submit({ matchId: "guest:" + id, seq: 0, seat: 0, moveData: "0x01" })
+  await ben.when(stream => stream.events.length === 1)
+})

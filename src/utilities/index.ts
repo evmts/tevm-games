@@ -33,7 +33,7 @@ export function utilitySession(): Session {
       send: (call, account) => sendWalletTransaction({ to: call.to, value: call.value, data: call.data }, account)
     },
     hash: () => location.hash,
-    page: () => nativeArcade ? "https://games.tevm.sh/" : location.origin + location.pathname
+    page: () => nativeArcade ? "https://games.tevm.sh/" : location.origin + "/"
   })
   installSession(started)
   return started

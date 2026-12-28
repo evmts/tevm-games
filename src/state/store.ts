@@ -51,8 +51,12 @@ export interface Platform {
   writeStorage(key: string, value: string | null): void
   applyTheme(theme: Theme): void
   copyText(text: string): Promise<void>
+  /** The command that checks a saved match file, for a page that can name its own host. */
+  checkCommand?(file: string): string
   /** Put the open free table in the address, so a reload or a bookmark returns to it. */
-  showTable?(id: string | null): void
+  showTable?(id: string | null, game: GameKind): void
+  /** The invitation to a free table, where the host has a page for it. */
+  tableLink?(game: GameKind, id: string): string
   /** The page address without its fragment. Invitations are built on it. */
   readonly origin?: string
   /** The system share sheet, where the device has one. */
@@ -116,6 +120,8 @@ interface Guest {
   readonly matchId: string
   readonly seat: Seat | null
   copied: boolean
+  /** The number of moves played when the reminder was copied. */
+  remindedAt: number | null
   recordCopied: boolean
   /** The rematch the opponent opened. */
   next: Hex | null
@@ -329,7 +335,9 @@ export class ArcadeStore {
         break
       case "resume-seat": {
         const grant = this.owned.find(seat => seat.matchId === intent.lobbyId)
-        if (grant && this.walletPhase !== "loading") this.openLive(grant)
+        if (!grant || this.walletPhase === "loading") break
+        if (!this.liveInProgress()) this.openLive(grant)
+        else if (this.table?.grant?.matchId !== grant.matchId) this.notice = "Leave your live table before opening another one."
         break
       }
       case "refund-seat":
@@ -405,6 +413,9 @@ export class ArcadeStore {
         break
       case "share-invite":
         void this.shareInvite()
+        break
+      case "remind-opponent":
+        void this.remindOpponent()
         break
       case "rematch":
         void this.rematch()
@@ -624,7 +635,7 @@ export class ArcadeStore {
     this.commit()
   }
 
-  private newTable(game: GameKind, grant: SeatGrant | null, keepPractice = false): Table {
+  private newTable(game: GameKind, grant: SeatGrant | null, keepPractice = grant !== null): Table {
     this.closeTable(keepPractice)
     if (grant !== null) {
       this.platform.writeStorage(SEAT_KEY, JSON.stringify(grant))
@@ -668,7 +679,7 @@ export class ArcadeStore {
     this.table?.stop?.()
     if (this.table?.grant) this.platform.writeStorage(SEAT_KEY, null)
     if (this.table && isPractice(this.table) && !keepPractice) this.platform.writeStorage(PRACTICE_KEY, null)
-    if (this.table?.guest) this.platform.showTable?.(null)
+    if (this.table?.guest) this.platform.showTable?.(null, this.table.game)
     this.table = null
   }
 
@@ -884,14 +895,14 @@ export class ArcadeStore {
 
   private seatGuest(game: GameKind, matchId: string, role: GuestView["role"], seat: Seat | null): Table {
     const table = this.newTable(game, null, true)
-    table.guest = { role, matchId, seat, copied: false, recordCopied: false, next: null, opening: undefined, joining: false }
+    table.guest = { role, matchId, seat, copied: false, remindedAt: null, recordCopied: false, next: null, opening: undefined, joining: false }
     this.route = "play"
     return table
   }
 
   private showGuest(grant: GuestGrant): void {
     const table = this.seatGuest(grant.game, "guest:" + grant.id, grant.seat !== null ? "player" : grant.open ? "visitor" : "watcher", grant.seat)
-    this.platform.showTable?.(grant.id)
+    this.platform.showTable?.(grant.id, grant.game)
     this.follow(table, "guest:" + grant.id, this.guests())
   }
 
@@ -954,8 +965,10 @@ export class ArcadeStore {
   }
 
   private inviteLink(): string | null {
-    const guest = this.table?.guest
-    return guest && guest.role !== "record" ? `${this.platform.origin ?? ""}#/games/t/${guest.matchId.slice(6)}` : null
+    const table = this.table, guest = table?.guest
+    if (!table || !guest || guest.role === "record") return null
+    const id = guest.matchId.slice(6)
+    return this.platform.tableLink?.(table.game, id) ?? `${this.platform.origin ?? ""}#/games/t/${id}`
   }
 
   private recordOf(table: Table): MatchRecord | null {
@@ -989,6 +1002,28 @@ export class ArcadeStore {
     if (link === null || !this.table || !this.platform.share) return
     // Closing the share sheet rejects. That is not a failure.
     await this.platform.share(link, `Play ${GAME_COPY[this.table.game].name} with me. No account needed.`).catch(() => {})
+  }
+
+  private awaitsOpponent(table: Table): boolean {
+    const live = table.head === null ? null : decode(table.game, table.head)
+    return table.guest?.role === "player" && table.phase === "playing" && table.pending === null &&
+      live !== null && live.turn !== table.guest.seat
+  }
+
+  /** The two players already share a chat. A message there reaches a phone that closed this page. */
+  private async remindOpponent(): Promise<void> {
+    const table = this.table, link = this.inviteLink()
+    if (!table?.guest || link === null || !this.awaitsOpponent(table)) return
+    const text = `Your move in ${GAME_COPY[table.game].name}.`
+    if (this.platform.share) return void await this.platform.share(link, text).catch(() => {})
+    const move = table.events.length
+    try {
+      await this.platform.copyText(`${text} ${link}`)
+      table.guest.remindedAt = move
+    } catch {
+      this.notice = "Copy failed. Copy this page’s address and send it to your friend."
+    }
+    this.commit()
   }
 
   private saveRecord(): void {
@@ -1092,8 +1127,10 @@ export class ArcadeStore {
       link: this.inviteLink() ?? "",
       copied: guest.copied,
       canShare: this.platform.share !== undefined,
+      remind: !this.awaitsOpponent(table) ? "none" : guest.remindedAt === table.events.length ? "copied" : "offer",
       rematch: guest.role !== "player" || !finished ? "none" : guest.next === null ? "offer" : "ready",
       record: this.recordLink(),
+      check: this.platform.checkCommand?.(`${table.game}-${guest.matchId.slice(8, 16)}.json`) ?? null,
       recordCopied: guest.recordCopied
     }
   }

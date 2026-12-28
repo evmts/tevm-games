@@ -272,3 +272,52 @@ test("a synchronous failure while opening a watch can recover", async t => {
   assert.deepEqual(observations, ["opening failed", matchId])
   stop()
 })
+
+/** A device with two paid seats and an unfinished practice game. */
+async function twoSeats() {
+  const seats = ["8453:0x" + "11".repeat(20) + ":1", "8453:0x" + "11".repeat(20) + ":2"]
+  const storage = new Map([
+    ["arcade.wallet-seats.v1", JSON.stringify(seats.map(id => ({ matchId: id, game: "takeaway", seat: 0 })))],
+    ["arcade.practice.v1", JSON.stringify({ game: "takeaway", moves: [] })]
+  ])
+  const watched = []
+  let deliver
+  const store = new ArcadeStore({
+    agent: { games: async () => [], endpoint: async () => null },
+    lobbies: { list: async () => [] },
+    engine: { initial: async () => "0x0d00", step: async () => ({ ok: true, state: "0x0b01" }), result: async () => 0 },
+    matches: { watch: (id, stream) => { watched.push(id); deliver = stream; return () => {} }, submit: async () => {} }
+  }, {
+    readStorage: key => storage.get(key) ?? null, applyTheme() {},
+    writeStorage: (key, value) => { value === null ? storage.delete(key) : storage.set(key, value) }
+  })
+  await store.start()
+  await flush()
+  const resume = async at => {
+    store.dispatch({ lobbyId: seats[at], action: "", game: "takeaway", route: "games", move: 0, theme: "system", kind: "resume-seat" })
+    await flush()
+    deliver?.({ matchId: seats[at], opponentSeated: true, events: [] })
+    await flush()
+    return store.snapshot()
+  }
+  return { seats, storage, watched, resume }
+}
+
+test("resuming another paid seat does not drop the table in play", async () => {
+  const f = await twoSeats()
+  assert.equal((await f.resume(0)).table.matchId, f.seats[0])
+  const view = await f.resume(1)
+  assert.equal(view.table.matchId, f.seats[0])
+  assert.equal(view.notice, "Leave your live table before opening another one.")
+  // The seat already on screen is not a conflict.
+  assert.equal((await f.resume(0)).table.matchId, f.seats[0])
+  assert.deepEqual(f.watched, [f.seats[0]])
+})
+
+test("opening a paid seat keeps the unfinished practice game", async () => {
+  const f = await twoSeats()
+  const practice = f.storage.get("arcade.practice.v1")
+  assert.ok(practice)
+  await f.resume(0)
+  assert.equal(f.storage.get("arcade.practice.v1"), practice)
+})

@@ -415,6 +415,12 @@ export const ArcadeNoDeps = Html.component({
       if (guest === null) return []
       const file = view.catalog.length > 0
       return [
+        ...(guest.remind === "none" ? [] : [h.div.class("row").attr("data-remind", guest.remind).children(
+          press(guest.remind === "copied" ? "Copied" : "Send a reminder", "", { kind: "remind-opponent" }),
+          h.span.class("muted").children(
+            guest.remind === "copied" ? "Paste it where you sent the invitation." : "Your friend may have closed the page. Their seat is kept."
+          )
+        )]),
         ...(guest.rematch === "none" ? [] : [h.div.class("row").children(
           press(guest.rematch === "ready" ? "Join the rematch" : "Rematch", "btn-primary", { kind: "rematch" }),
           ...(guest.rematch === "ready" ? [h.span.class("muted").children("Your opponent wants to play again.")] : [])
@@ -428,10 +434,12 @@ export const ArcadeNoDeps = Html.component({
             press(guest.recordCopied ? "Copied" : "Copy replay link", "", { kind: "copy-record" }),
             ...(file ? [press("Save match file", "", { kind: "save-record" })] : [])
           ),
-          h.p.class("muted").children("Check a saved file with Node and nothing from us but one script you can read:"),
-          h.p.class("code").children(
-            "curl -O https://games.tevm.sh/downloads/replay.mjs && node replay.mjs " + table.game + "-….json"
-          )
+          ...(guest.check === null || !file ? [] : [
+            h.p.class("muted").children(
+              "Check the saved file with Node and one script you can read. The command stops if the script is not the one this page was built with:"
+            ),
+            h.p.class("code").attr("data-check", "command").children(guest.check)
+          ])
         )])
       ]
     }

@@ -36,6 +36,7 @@ export type IntentKind =
   | "join-guest"
   | "copy-invite"
   | "share-invite"
+  | "remind-opponent"
   | "rematch"
   | "show-move"
   | "open-record"
@@ -144,9 +145,13 @@ export interface GuestView {
   readonly link: string
   readonly copied: boolean
   readonly canShare: boolean
+  /** `offer` while the opponent is to move. `copied` once the message is on the clipboard for this move. */
+  readonly remind: "none" | "offer" | "copied"
   readonly rematch: "none" | "offer" | "ready"
   /** The link that contains the whole match. Null before the first move. */
   readonly record: string | null
+  /** The command that checks the saved match file. Null where the page cannot offer the script. */
+  readonly check: string | null
   readonly recordCopied: boolean
 }
 
