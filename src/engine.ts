@@ -1,5 +1,6 @@
 import { play } from "./player.vibe"
-import { Layer, ManagedRuntime } from "effect"
+import { chooseMove } from "./opponent.vibe"
+import { Effect, Layer, ManagedRuntime } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { Eip712Live } from "voltaire-effect/crypto"
 import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
@@ -24,7 +25,11 @@ const runtime = ManagedRuntime.make(Layer.mergeAll(VoltaireAbiCodecLive, callEng
 export const engine: EnginePort = {
   initial: game => runtime.runPromise(stateAfter(gameRules[game])),
   step: (game, state, seat, data) => runtime.runPromise(play(gameRules[game], state, seat, data)),
-  result: async (game, state) => await runtime.runPromise(resultOf(gameRules[game], state)) as ResultCode
+  result: async (game, state) => await runtime.runPromise(resultOf(gameRules[game], state)) as ResultCode,
+  choose: async (game, state) => {
+    const { seat, data } = await runtime.runPromise(chooseMove(gameRules[game], state).pipe(Effect.timeout("10 seconds")))
+    return { seat, moveData: data }
+  }
 }
 
 export const ruleRuntime = runtime

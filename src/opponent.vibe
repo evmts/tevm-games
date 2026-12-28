@@ -1,0 +1,200 @@
+import type { Hex } from "@tevm/effect"
+import { GameRuntime, type InvalidGameCall, type Rules } from "../channel/Rules.vibe"
+import type { ResultCode, Seat } from "./port.ts"
+
+// A computer player for any game module, built from the five functions every module exports.
+//
+// The game ABI has no list of legal moves and does not say who moves next, but `game_step`
+// refuses every illegal move. Trying each one-byte move for each seat therefore finds both.
+// Every answer comes from the pinned interpreter, so the computer cannot play a move the rules
+// refuse. Each call keeps its fuel limit and `chooseMove` limits the number of calls. A module
+// can still make each call slow, so callers add a timeout.
+//
+// Only one-byte moves are tried: the moves of both built-in games and of every board control
+// (games/view.zig). A game whose moves are longer has no computer player.
+
+/** Interpreter calls and positions visited, together, before `chooseMove` settles for its best answer. */
+export const MAX_WORK = 20000
+// Deeper than any answer the work limit allows in practice. It bounds a game that never ends.
+const MAX_DEPTH = 64
+// The score of a finished win. Every ply before it is worth one less, so a sooner win and a later loss rank higher.
+const WIN = MAX_DEPTH + 1
+
+const SEATS: readonly Seat[] = [0, 1]
+const EVERY_BYTE = Array.from({ length: 256 }, (_, byte) => byte)
+const NOTHING = new Uint8Array(0)
+
+const REFUSALS = {
+  "finished": "The game is over.",
+  "no-one-byte-move": "The computer plays only games with one-byte moves.",
+  "both-seats": "The computer plays only games where one seat moves at a time."
+} as const
+
+/** The position is outside what the computer can play. */
+export error NoComputerMove { reason: keyof typeof REFUSALS; message: string }
+const refuse = (reason: keyof typeof REFUSALS) => new NoComputerMove({ reason, message: REFUSALS[reason] })
+
+export interface LegalMove { readonly seat: Seat; readonly data: Hex }
+/** `depth` is how many moves ahead every line was followed. `work` is what that cost, at most the limit. */
+export interface ComputerMove extends LegalMove { readonly depth: number; readonly work: number }
+
+interface Branch { readonly byte: number; readonly next: string }
+interface Turn { readonly seat: Seat; readonly branches: readonly Branch[] }
+/** From seat 0's side. `settled` means that looking further ahead cannot change who wins. */
+interface Value { readonly score: number; readonly settled: boolean }
+interface Choice { readonly byte: number; readonly value: Value }
+
+const encode = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+const decode = (hex: string) => Uint8Array.from({ length: hex.length / 2 }, (_, at) => Number.parseInt(hex.slice(at * 2, at * 2 + 2), 16))
+const moveData = (byte: number) => ("0x" + encode(Uint8Array.of(byte))) as Hex
+
+/** One game's rules on plain bytes. States are hex without the 0x prefix. */
+effect function table(rules: Rules) {
+  const runtime = try GameRuntime
+  const module = decode(rules.runtime.slice(2))
+
+  /** The next state, or null when the rules refuse the move. A broken module or interpreter is not a refusal. */
+  effect function step(state: Uint8Array, seat: Seat, byte: number) {
+    effect function accepted() {
+      return encode(try runtime.run(module, 1, state, seat, Uint8Array.of(byte)))
+    }
+    return accepted() catch effect (error) => {
+      if (error.reason === "module" || error.reason === "unavailable") throw error
+      return null
+    }
+  }
+
+  effect function branches(state: string, seat: Seat, bytes: Iterable<number>) {
+    const from = decode(state)
+    const found: Branch[] = []
+    for (const byte of bytes) {
+      const next = try step(from, seat, byte)
+      if (next !== null) found.push({ byte, next })
+    }
+    return found
+  }
+
+  effect function result(state: string) {
+    const output = try runtime.run(module, 2, decode(state), 0, NOTHING)
+    return (output[0] ?? 0) as ResultCode
+  }
+
+  return { branches, result }
+}
+
+/** Every one-byte move the rules accept now, for either seat. Empty when the game is over. */
+export effect function legalMoves(rules: Rules, state: Hex) {
+  const game = try table(rules)
+  const from = state.slice(2)
+  const moves: LegalMove[] = []
+  if (try game.result(from) !== 0) return moves
+  for (const seat of SEATS) {
+    for (const { byte } of try game.branches(from, seat, EVERY_BYTE)) moves.push({ seat, data: moveData(byte) })
+  }
+  return moves
+}
+
+/**
+ * The computer's move for whichever seat is to move.
+ *
+ * It looks one move further ahead on each pass and stops when the outcome is settled or the
+ * work limit is reached. The move and the reply to it are tried with every byte. So once
+ * `depth` is 2, the computer takes a win it can reach now and does not allow a loss on the
+ * next move that it could avoid. Beyond that it tries only the bytes the rules have accepted
+ * so far, which can miss a move that first becomes legal later. The same position and limit
+ * give the same move on every device.
+ */
+export effect function chooseMove(rules: Rules, state: Hex, limit: number = MAX_WORK) {
+  const game = try table(rules)
+  const start = state.slice(2)
+  if (try game.result(start) !== 0) throw refuse("finished")
+  const turns = SEATS.map((seat) => ({ seat, branches: [] as readonly Branch[] }))
+  for (const turn of turns) turn.branches = try game.branches(start, turn.seat, EVERY_BYTE)
+  const movers = turns.filter((turn) => turn.branches.length > 0)
+  const [root] = movers
+  if (root === undefined) throw refuse("no-one-byte-move")
+  if (movers.length > 1) throw refuse("both-seats")
+
+  let work = SEATS.length * EVERY_BYTE.length + 1
+  const known = new Set(root.branches.map((branch) => branch.byte))
+  const results = new Map<string, ResultCode>()
+  const opened = new Map<string, Turn | null>()
+  const values = new Map<string, Value>()
+
+  /** Whose turn it is and where each move leads. Undefined when the work limit is reached. */
+  effect function open(position: string, after: Seat, everyByte: boolean) {
+    const held = opened.get(position)
+    if (held !== undefined) return held
+    let turn: Turn | null = null
+    // The other seat usually moves next. Fall back to a second turn in a row, then to unseen bytes.
+    const order: readonly Seat[] = after === 0 ? [1, 0] : [0, 1]
+    for (const bytes of everyByte ? [EVERY_BYTE] : [[...known].sort((a, b) => a - b), EVERY_BYTE]) {
+      for (const seat of order) {
+        if (turn !== null) break
+        if (work + bytes.length > limit) return undefined
+        work += bytes.length
+        const branches = try game.branches(position, seat, bytes)
+        if (branches.length > 0) turn = { seat, branches }
+      }
+    }
+    for (const { byte } of turn?.branches ?? []) known.add(byte)
+    opened.set(position, turn)
+    return turn
+  }
+
+  /** The value of `position` when every line is followed `depth` moves further. Undefined at the work limit. */
+  effect function look(position: string, after: Seat, depth: number, ply: number): (Value | undefined)!InvalidGameCall {
+    if (work >= limit) return undefined
+    work += 1
+    let code = results.get(position)
+    if (code === undefined) {
+      code = try game.result(position)
+      results.set(position, code)
+    }
+    if (code !== 0) return { score: code === 1 ? WIN : code === 2 ? -WIN : 0, settled: true }
+    if (depth === 0) return { score: 0, settled: false }
+    const key = depth + ":" + position
+    const held = values.get(key)
+    if (held !== undefined) return held
+    const turn = try open(position, after, ply === 1)
+    if (turn === undefined) return undefined
+    // No seat can go on with a one-byte move. Nothing further ahead can be seen from here.
+    if (turn === null) return { score: 0, settled: true }
+    const best = try pick(turn, depth, ply)
+    if (best === undefined) return undefined
+    values.set(key, best.value)
+    return best.value
+  }
+
+  /** The mover's best branch. The first of equal branches wins, so ties go to the lowest byte. */
+  effect function pick(turn: Turn, depth: number, ply: number): (Choice | undefined)!InvalidGameCall {
+    const side = turn.seat === 0 ? 1 : -1
+    let best: { byte: number; score: number } | null = null
+    let settled = true
+    for (const { byte, next } of turn.branches) {
+      const reply = try look(next, turn.seat, depth - 1, ply + 1)
+      if (reply === undefined) return undefined
+      const score = reply.score - Math.sign(reply.score)
+      settled = settled && reply.settled
+      if (best === null || side * score > side * best.score) best = { byte, score }
+      // Nothing beats winning now.
+      if (side * score === WIN - 1) break
+    }
+    if (best === null) return undefined
+    return { byte: best.byte, value: { score: best.score, settled: settled || side * best.score > 0 } }
+  }
+
+  let choice = { byte: root.branches[0]!.byte, depth: 0 }
+  // A forced move needs no thought.
+  if (root.branches.length > 1) {
+    for (let depth = 1; depth <= MAX_DEPTH; depth++) {
+      const best = try pick(root, depth, 0)
+      // An unfinished pass has not seen every reply, so the last finished pass decides.
+      if (best === undefined) break
+      choice = { byte: best.byte, depth }
+      if (best.value.settled) break
+    }
+  }
+  const move: ComputerMove = { seat: root.seat, data: moveData(choice.byte), depth: choice.depth, work }
+  return move
+}

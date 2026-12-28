@@ -203,6 +203,7 @@ export const ArcadeNoDeps = Html.component({
                 h.p.class("muted").children(game.rule),
                 h.div.class("row").children(
                   press("Practice", "btn-primary", { kind: "start-practice", game: game.game }),
+                  press("Play the computer", "", { kind: "play-computer", game: game.game }),
                   press("Open trusted table", "", { kind: "request-create", game: game.game }),
                   press("Open ZK table", "", { kind: "request-create-zk", game: game.game })
                 )
@@ -297,11 +298,14 @@ export const ArcadeNoDeps = Html.component({
           h.section.class("block narrow").children(
             h.h1.children("No table open."),
             h.p.class("muted").children(
-              "Practice runs on this device with the same engine as live play. You move for both seats. It is free."
+              "Practice runs on this device with the same engine as live play. Move for both seats, or play the computer. It is free."
             ),
             h.div.class("row").children(
               ...view.catalog.map((game) =>
                 press(`Practice ${game.name}`, "btn-primary", { kind: "start-practice", game: game.game })
+              ),
+              ...view.catalog.map((game) =>
+                press(`Play the computer at ${game.name}`, "", { kind: "play-computer", game: game.game })
               ),
               press("Find a table", "", { kind: "navigate", route: "explore" })
             )
@@ -347,7 +351,9 @@ export const ArcadeNoDeps = Html.component({
             h.div.class("table-head").children(
               h.h1.children(table.gameName),
               h.span.class("chip").children(
-                table.mode === "practice" ? "Practice, both seats" : `Live, seat ${table.seat}`
+                table.mode === "live"
+                  ? `Live, seat ${table.seat}`
+                  : table.computer === null ? "Practice, both seats" : `Practice, computer in seat ${table.computer}`
               )
             ),
             h.p.class("status").attr("role", "status").attr("aria-live", "polite").children(table.status),

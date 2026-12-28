@@ -54,6 +54,11 @@ export interface EnginePort {
   initial(game: GameKind): Promise<Hex>
   step(game: GameKind, state: Hex, seat: Seat, moveData: Hex): Promise<StepOutcome>
   result(game: GameKind, state: Hex): Promise<ResultCode>
+  /**
+   * The computer's move for the seat to move, for practice against the computer. Optional:
+   * without it, practice always plays both seats. The UI passes the move to `step` like any other.
+   */
+  choose?(game: GameKind, state: Hex): Promise<{ readonly seat: Seat; readonly moveData: Hex }>
 }
 
 // ---------------------------------------------------------------------------

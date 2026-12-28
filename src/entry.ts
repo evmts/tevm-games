@@ -35,7 +35,7 @@ try {
     installStore(store)
     root.replaceChildren()
     watchStages(root)
-    const practice = location.hash.match(/^#\/games\/(lines|takeaway)$/)?.[1]
+    const [, practice, computer] = location.hash.match(/^#\/games\/(lines|takeaway)(\/computer)?$/) ?? []
     const opening = store.start()
     const section=location.hash.match(/^#\/games\/(create|play)$/)?.[1]
     if (section==="create" || section==="play") store.dispatch({...SYNC,kind:"navigate",route:section})
@@ -46,8 +46,8 @@ try {
     if (practice === "lines" || practice === "takeaway") {
       history.replaceState(history.state,"","#/games")
       const current=store.snapshot().table
-      if (current?.game !== practice || current.mode !== "practice") {
-        void store.turn({...SYNC,kind:"start-practice",game:practice},-1)
+      if (current?.game !== practice || current.mode !== "practice" || (current.computer !== null) !== !!computer) {
+        void store.turn({...SYNC,kind:computer ? "play-computer" : "start-practice",game:practice},-1)
       }
     }
     Effect.runFork(Layer.launch(BrowserHost.mount(Arcade, {}, root)))
