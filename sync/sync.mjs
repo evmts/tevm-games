@@ -11,6 +11,15 @@ const sameId = (event, move) => event.id === move.id
 
 const SAVED_VERSION = 1
 
+/**
+ * A rebased move is the first move's ID with its new turn: `id#7`. Every tab that holds the move
+ * then gives it the same ID, and the log shows when one of them has already placed it.
+ */
+const rootOf = (id) => typeof id === "string" ? id.replace(/#\d+$/, "") : id
+
+/** 128 random bits. Browsers offer `crypto.randomUUID` only on https and localhost, not on a phone that opens a local address. */
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+
 /** The part of a move that leaves the device. */
 const wire = ({ id, turn, seat, data, proof }) => ({ id, turn, seat, data, ...(proof === undefined ? {} : { proof }) })
 
@@ -100,7 +109,7 @@ function loop(job, wait, schedule) {
 export function createReplica({
   rules, seat, transport, storage, sign, rebase, same = sameId,
   poll = 1000, timeout = 10_000, maxDelay = 30_000,
-  newId = () => crypto.randomUUID(), random = Math.random,
+  newId = randomId, random = Math.random,
   schedule = (run, ms) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer) }
 }) {
   if (sign && rebase) throw new Error("A signed move is bound to its turn and cannot be rebased.")
@@ -109,13 +118,19 @@ export function createReplica({
   let confirmed = rules.initial
   /** Moves the log has not decided, oldest first. The first wants turn `log.length`, the rest follow it. */
   let open = []
+  /** Moves that were sent but could not be saved, and whose turn another tab then took. Only the log can decide them. */
+  let loose = []
   /** Moves that did not make it, oldest first, until the player dismisses them. */
   let outcomes = []
   let link = "connecting"
   let broken = null
   let durable = storage !== undefined
+  /** False when the last look at storage failed. Writing over what this page cannot read could erase another tab's move. */
+  let readable = true
   let closed = false
   let current
+  /** What storage held when this page last agreed with it. */
+  let agreed = null
   const step = guarded(rules)
   const unanswered = new Set()
   /** IDs of moves this replica has finished with, so that a saved copy cannot bring one back. */
@@ -136,7 +151,7 @@ export function createReplica({
       ],
       undecided: open.length,
       outcomes: [...outcomes],
-      link, broken, durable
+      link, broken, durable: durable && !loose.length
     })
     for (const listener of [...listeners]) {
       // A listener that throws is a fault in the page, not in the match.
@@ -148,6 +163,7 @@ export function createReplica({
 
   function lose(kind, move, detail) {
     finished.add(move.id)
+    if (outcomes.some((known) => known.move.id === move.id)) return
     outcomes.push({ kind, move: wire(move), ...detail })
   }
 
@@ -172,6 +188,9 @@ export function createReplica({
     }
   }
 
+  /** Another tab holding this move may have found it a later turn. */
+  const landed = (move) => rebase && log.slice(move.turn).some((event) => event.seat === move.seat && rootOf(event.id) === rootOf(move.id))
+
   function settle() {
     while (open.length) {
       const move = open[0]
@@ -179,21 +198,34 @@ export function createReplica({
       if (fate.kind === "open") break
       if (fate.kind === "confirmed") { finished.add(move.id); open.shift(); continue }
       const winner = wire(fate.winner)
+      if (landed(move)) {
+        finished.add(move.id)
+        open.shift()
+        continue
+      }
       if (!rebase?.(move.data, { move: wire(move), winner, state: confirmed })) {
         endAt(0, "conflict", { winner })
         break
       }
       // A new turn makes it a new move, so it needs a new ID. The old one can only lose its old turn.
       open = open.map((old, index) => {
-        finished.add(old.id)
-        return { ...old, id: newId(), turn: log.length + index, status: "sending", winner }
+        const turn = log.length + index
+        return { ...old, id: `${rootOf(old.id)}#${turn}`, turn, status: "sending", winner }
       })
     }
+    loose = loose.filter((move) => {
+      const fate = fateOf(move, log, same)
+      if (fate.kind === "open" && (open.length || move.turn !== log.length)) return true
+      if (fate.kind === "open") open.push(move)
+      else if (fate.kind === "conflict" && !landed(move)) lose("conflict", move, { winner: wire(fate.winner) })
+      else finished.add(move.id)
+      return false
+    })
     restack()
   }
 
   /** Extend the checked log. Returns whether it grew. A shorter log is an old answer that arrived late. */
-  function extend(events) {
+  function check(events) {
     if (!Array.isArray(events)) throw new Error("The log is not a list.")
     const known = Math.min(log.length, events.length)
     for (let turn = 0; turn < known; turn++) {
@@ -210,14 +242,17 @@ export function createReplica({
     if (events.length <= log.length) return false
     confirmed = state
     log = [...log, ...events.slice(known).map(wire)]
-    settle()
     return true
   }
 
   function receive(events) {
-    if (closed || broken || !extend(events)) return
-    save()
-    publish()
+    if (closed || broken) return
+    const changed = adopt()
+    if (broken) return
+    const grew = check(events)
+    if (broken) return
+    if (grew) { settle(); write() }
+    if (grew || changed) publish()
   }
 
   /** The log contradicts itself or the rules. Keep the last state this device checked, and stop. */
@@ -233,51 +268,89 @@ export function createReplica({
 
   function readSaved() {
     if (!storage) return null
+    let text
+    try { text = storage.read(); readable = true } catch { readable = durable = false; return null }
+    if (durable && text !== null && text === agreed) return null
     try {
-      const saved = JSON.parse(storage.read() ?? "null")
+      const saved = JSON.parse(text ?? "null")
+      // Another tab runs a later version of this file.
+      if (saved?.version > SAVED_VERSION) readable = durable = false
       const listed = saved?.version === SAVED_VERSION && [saved.log, saved.open, saved.outcomes].every(Array.isArray)
       const placed = listed && saved.open.every((move, index) =>
         typeof move?.id === "string" && move.seat === seat && move.turn === saved.log.length + index)
-      return placed ? saved : null
+      if (!placed) return null
+      return { ...saved, text, outcomes: saved.outcomes.filter((outcome) => typeof outcome?.kind === "string" && typeof outcome.move?.id === "string") }
     } catch { return null }
   }
 
   /**
    * Take in what this device saved: before a reload, or in another tab that may be gone by now.
-   * Sending its move twice is harmless. Never sending it is not. Returns whether anything changed.
+   * Storage is synchronous, so what is saved is what this device knows. Every entry point adopts it
+   * first and saves last, and tabs cannot drift apart. Returns whether anything changed.
    */
   function adopt() {
+    if (closed || broken) return false
+    const before = stamp()
     const saved = readSaved()
-    if (!saved) return false
-    let changed = saved.log.length > log.length && extend(saved.log)
-    if (broken) return false
-    for (const move of saved.open) {
-      if (finished.has(move.id) || open.some((own) => own.id === move.id)) continue
-      const fate = fateOf(move, log, same)
-      if (fate.kind === "conflict") { lose("conflict", move, { winner: wire(fate.winner) }); changed = true }
-      if (fate.kind === "open" && move.turn === log.length + open.length) {
-        open.push({ ...wire(move), status: "undelivered" })
-        changed = true
-        void pushes.kick()
-      }
+    if (!saved) {
+      // Nothing to take in. If an earlier save failed, this one may work.
+      if (!durable && readable) write()
+      return stamp() !== before
     }
-    restack()
+    const mine = new Map(open.map((move) => [move.id, move]))
+    const known = new Set(saved.outcomes.map(({ move }) => move.id))
+    // A page whose last save failed knows more than the disk. Otherwise, what the disk lacks was decided or read in another tab.
+    outcomes = [...saved.outcomes, ...(durable ? [] : outcomes.filter(({ move }) => !known.has(move.id)))]
+    for (const id of known) finished.add(id)
+    if (saved.log.length > log.length && !check(saved.log)) return false
+
+    // Compare first IDs: a tab that could not save may have given the same move another turn.
+    const told = new Set(outcomes.map(({ move }) => rootOf(move.id)))
+    const inLog = (move) => landed(move) || fateOf(move, log, same).kind === "confirmed"
+    const line = []
+    let parted = false
+    for (const move of saved.open) {
+      if (inLog(move)) finished.add(move.id)
+      else if (finished.has(move.id) || told.has(rootOf(move.id))) parted = true
+      else if (parted) lose("dropped", move, { reason: "An earlier move was not accepted." })
+      else line.push(mine.get(move.id) ?? { ...wire(move), status: "undelivered" })
+    }
+    parted = false
+    for (const [index, move] of open.entries()) {
+      const root = rootOf(move.id)
+      if (finished.has(move.id) || told.has(root) || line.some((other) => rootOf(other.id) === root)) continue
+      if (inLog(move) || (durable && move.status !== "signing")) { finished.add(move.id); continue }
+      const turn = line.length ? line[0].turn + line.length : Math.min(move.turn, log.length)
+      if (move.turn === turn && !parted) { line.push(move); continue }
+      parted = true
+      // The first move may have reached the authority already. The rest never left.
+      if (index === 0 && move.status !== "signing") loose.push(move)
+      else lose("dropped", move, { reason: move.turn < turn ? "Another tab already played this turn." : "An earlier move was not accepted." })
+    }
+    open = line
+    settle()
+    agreed = saved.text
+    if (record() !== agreed) write()
+    else durable = true
+    const changed = stamp() !== before
+    if (changed && deliverable()) void pushes.kick()
     return changed
   }
 
-  /**
-   * A move is saved before its first request, so a reload cannot forget one that left the device.
-   * A move waiting for its signature has not left, so it is not saved.
-   */
-  function save() {
-    if (!storage) return
-    adopt()
-    const sealed = open.filter((move) => move.status !== "signing").map(wire)
-    // Another tab may have sent a move while this one waits for a signature. Never erase its record.
-    const rivals = sealed.length ? [] : (readSaved()?.open ?? [])
-      .filter((move) => !finished.has(move.id) && move.turn === log.length)
+  /** What this page and another tab can disagree about. */
+  const stamp = () => JSON.stringify([durable, log.length, open.map((move) => move.id), loose.length, outcomes.map(({ move }) => move.id)])
+
+  /** What the device keeps. A move waiting for its signature has not left the page, so it is not in it. */
+  const record = () => JSON.stringify({ version: SAVED_VERSION, log, open: open.filter((move) => move.status !== "signing").map(wire), outcomes })
+
+  /** Runs before the first request for a move, so a reload cannot forget one that left the device. */
+  function write() {
+    if (!storage || closed || broken) return
+    if (!readable) { durable = false; return }
     try {
-      storage.write(JSON.stringify({ version: SAVED_VERSION, log, open: sealed.length ? sealed : rivals, outcomes }))
+      const text = record()
+      storage.write(text)
+      agreed = text
       durable = true
     } catch { durable = false }
   }
@@ -305,11 +378,14 @@ export function createReplica({
         if (open.includes(move) && move.status !== "undelivered" && !closed) { move.status = "undelivered"; publish() }
         throw cause
       }
-      if (closed || broken || !open.includes(move)) continue
+      if (closed || broken) continue
+      if (adopt()) publish()
+      if (!open.includes(move)) continue
       if (reply?.status === "appended" || reply?.status === "duplicate") receive([...log, wire(move)])
       else if (reply?.status === "refused") {
-        endAt(0, "refused", { reason: reply.reason ?? "The authority refused this move." })
-        save()
+        endAt(open.indexOf(move), "refused", { reason: reply.reason ?? "The authority refused this move." })
+        settle()
+        write()
         publish()
       } else {
         // The turn is taken, or an earlier one is empty. The log says which move holds it.
@@ -365,7 +441,7 @@ export function createReplica({
     if (!next.ok) return no("illegal", next.reason)
     const move = { id: newId(), turn: before, seat, data: structuredClone(data), state: next.state, status: sign ? "signing" : "sending" }
     open.push(move)
-    save()
+    write()
     publish()
     if (sign) void seal(move, state)
     else void pushes.kick()
@@ -378,11 +454,11 @@ export function createReplica({
     try { proof = await sign(wire(move), state) } catch (cause) { if (cause instanceof Error) reason = cause.message }
     // If the turn was decided while the wallet was open, this signature must not leave the device.
     if (closed || !open.includes(move)) return
-    const rival = readSaved()?.open.find((saved) => saved.turn === move.turn && !finished.has(saved.id))
-    if (rival) endAt(open.indexOf(move), "dropped", { reason: "Another tab already played this turn." })
-    else if (proof === undefined) endAt(open.indexOf(move), "declined", { reason })
+    if (adopt()) publish()
+    if (broken || !open.includes(move)) return
+    if (proof === undefined) endAt(open.indexOf(move), "declined", { reason })
     else { move.proof = proof; move.status = "sending" }
-    save()
+    write()
     publish()
     void pushes.kick()
   }
@@ -396,12 +472,30 @@ export function createReplica({
       return () => { listeners.delete(listener) }
     },
     play, sync, receive,
+    /**
+     * Take back the move that waits for its signature, for a wallet that never answers. It ends as
+     * `declined`, and a signature that arrives later is not used. Returns whether there was one.
+     */
+    cancel() {
+      if (adopt()) publish()
+      const index = open.findIndex((move) => move.status === "signing")
+      if (closed || broken || index < 0) return false
+      endAt(index, "declined", { reason: "The move was cancelled before it was signed." })
+      write()
+      publish()
+      return true
+    },
     /** The player has read the outcomes. */
-    dismiss() { outcomes = []; save(); publish() },
+    dismiss() {
+      // Another tab may have saved an outcome that is not on this screen yet. That one stays.
+      const read = new Set(outcomes.map(({ move }) => move.id))
+      adopt()
+      outcomes = outcomes.filter(({ move }) => !read.has(move.id))
+      write()
+      publish()
+    },
     /** Load saved moves and connect. */
     start() {
-      const saved = readSaved()
-      if (saved) { outcomes = [...saved.outcomes]; for (const { move } of outcomes) finished.add(move?.id) }
       adopt()
       publish()
       return sync()

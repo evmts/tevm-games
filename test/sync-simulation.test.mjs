@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { setImmediate as flush } from "node:timers/promises"
-import { createWorld, randomFrom } from "./support/sync-world.mjs"
+import { alternating, anySeat, createWorld, randomFrom } from "./support/sync-world.mjs"
 
 const RUNS = Number(process.env.SYNC_RUNS || 150)
 const SEED = Number(process.env.SYNC_SEED || 1)
@@ -15,8 +15,14 @@ async function match(seed) {
   const chance = (p) => random() < p
   const trouble = random() * 0.5
   const signs = chance(0.5)
-  const counts = { played: 0, conflicts: 0, crashes: 0 }
+  // Turns alternate, or any seat may move, or a move that lost its turn also takes the next one.
+  const style = ["alternate", "stack", "rebase"][seed % 3]
+  // In one match of four, the browser sometimes refuses to read or to save.
+  const flaky = seed % 4 === 3
+  const counts = { played: 0, conflicts: 0, crashes: 0, unsaved: 0 }
   const world = createWorld({
+    rules: style === "alternate" ? alternating : anySeat,
+    ...(flaky ? { storageFails: (kind) => chance(kind === "read" ? 0.1 : 0.3) } : {}),
     route: () => ({
       request: chance(trouble) ? null : 1 + Math.floor(random() * 3000),
       reply: chance(trouble) ? null : 1 + Math.floor(random() * 3000),
@@ -28,7 +34,7 @@ async function match(seed) {
   const seats = [["phone-1", "phone", 0], ["phone-2", "phone", 0], ["laptop", "laptop", 0], ["bob", "bob", 1]]
   const open = (name, device, seat) => world.open(name, {
     device, seat,
-    ...(signs ? {
+    ...(style === "rebase" ? { rebase: () => true } : signs ? {
       sign: () => new Promise((resolve, reject) => {
         const declines = chance(0.2)
         world.schedule(() => declines ? reject(new Error("declined")) : resolve("proof"), 1 + Math.floor(random() * 4000))
@@ -42,22 +48,28 @@ async function match(seed) {
       world.crash(name)
       open(name, device, seat)
       counts.crashes++
-    } else if (world.play(name, `${name}#${step}`).ok) counts.played++
+    } else if (world.play(name, `${name}#${step}`).ok) {
+      counts.played++
+      if (!world.tabs.get(name).replica.view().durable) counts.unsaved++
+    }
     await world.run(Math.floor(random() * 4000))
   }
   world.setRoute(() => ({ request: 5, reply: 5 }))
+  if (flaky) world.setStorageFails(() => false)
   await world.run(120_000)
   world.assertConverged()
   for (const [name] of seats) world.assertAccounted(name)
+  world.assertRemembered()
   for (const { replica } of world.tabs.values()) {
     counts.conflicts += replica.view().outcomes.filter((outcome) => outcome.kind === "conflict").length
     replica.close()
   }
-  return { ...counts, turns: world.authority.pull().length }
+  const log = world.authority.pull()
+  return { ...counts, turns: log.length, rebased: log.filter((event) => event.id.includes("#")).length }
 }
 
 test(`${RUNS} random matches converge, account for every move and never send two moves for one turn`, async (t) => {
-  const total = { played: 0, conflicts: 0, crashes: 0, turns: 0 }
+  const total = { played: 0, conflicts: 0, crashes: 0, turns: 0, rebased: 0, unsaved: 0 }
   for (let run = 0; run < RUNS; run++) {
     const seed = SEED + run
     try {
@@ -66,7 +78,7 @@ test(`${RUNS} random matches converge, account for every move and never send two
   }
   t.diagnostic(JSON.stringify(total))
   // A search that never meets trouble proves nothing.
-  assert.ok(total.conflicts > RUNS / 10 && total.crashes > RUNS && total.turns > RUNS * 5, JSON.stringify(total))
+  assert.ok(total.conflicts > RUNS / 10 && total.crashes > RUNS && total.turns > RUNS * 5 && total.rebased > RUNS / 10 && total.unsaved > RUNS / 10, JSON.stringify(total))
 })
 
 /**

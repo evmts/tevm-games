@@ -170,10 +170,10 @@ A failed request decides nothing, because the server may have accepted the move 
 | --- | --- |
 | `conflict` | Another move holds the turn. `winner` is that move. |
 | `refused` | The rules or the server said no. `reason` says why. |
-| `declined` | The player did not sign the move. It never left the device. |
+| `declined` | The player did not sign the move, or you called `cancel()`. It never left the device. |
 | `dropped` | It followed a move that was not accepted, or another tab had already played. |
 
-Outcomes are saved with the match and stay until you call `dismiss()`.
+Outcomes are saved with the match and stay until you call `dismiss()`. Tabs that share a storage key also share waiting moves and outcomes. `dismiss()` clears only what this page has shown.
 
 | `link` | Meaning |
 | --- | --- |
@@ -189,15 +189,16 @@ Outcomes are saved with the match and stay until you call `dismiss()`.
 | Option | Use |
 | --- | --- |
 | `sign(move, state)` | Ask the wallet for a signature. It runs once per move, including after a reload. The result is sent as `move.proof`, and the server must verify it. |
-| `rebase(data, context)` | Called when another move took the turn. Return `true` to play the same data on the next turn. Use it only when order does not matter, such as adding a sticker. It cannot be combined with `sign`. |
+| `rebase(data, context)` | Called when another move took the turn. Return `true` to play the same data on the next turn. Use it only when order does not matter, such as adding a sticker. It cannot be combined with `sign`. The move gets a new ID, its first ID followed by the new turn: `id#7`. |
 | `storage` | Synchronous `read` and `write`. Use one key per match and seat. Tabs that share the key share the waiting move. Without storage, a reload forgets it and `durable` is `false`. |
+| `cancel()` | A method. Takes back the move that waits for a signature, for a wallet that never answers. A signature that arrives later is not used. |
 | `receive(log)` | A method. Hand over a log that arrived over a WebSocket instead of waiting for the next read. |
 
 [`sync.d.mts`](../sync/sync.d.mts) documents every option and type. [`sync/wasm.mjs`](../sync/wasm.mjs) turns a compiled arcade game into `rules`.
 
 ## In Base Arcade
 
-Paid tables use the same rule through `fateOf`. The browser saves a signed move before it reaches the hub. Every table sends it again by itself while its page is open, including after a reload. The wallet does not ask twice, and the page refuses a different move for a turn that is already signed. At an authored table the board also shows the move while the wallet is still asking. If you decline, the move leaves the board. A player who signed two moves for one turn would leave the hub to choose between them.
+Paid tables use the same rule through `fateOf`. The browser saves a signed move before it reaches the hub. Every table sends it again by itself while its page is open, including after a reload. The wallet does not ask twice, and the page refuses a different move for a turn that is already signed. At an authored table the board also shows the move while the wallet is still asking. If you decline, or press **Take back the move**, the move leaves the board. A signature that arrives after you take it back is not used. A player who signed two moves for one turn would leave the hub to choose between them.
 
 What the page does with each answer:
 
@@ -208,7 +209,7 @@ What the page does with each answer:
 | `400`, `413` or `422` with the hub's code `event`, `too-large` or `move` | The move is dropped and the page says that the hub refused it. |
 | Anything else, such as a timeout, a `5xx` or a page from a proxy | Nothing is decided. The page sends the same bytes again. |
 
-If the hub returns an older log than the browser has seen, the saved move stays. At an authored table, the page asks for no new signature until the hub catches up.
+If the hub returns an older log than the browser has seen, the board and the saved move stay, and the page asks for no new signature until the hub catches up. If the browser cannot save a signed move, for example because its storage is full, the page tells the player to keep it open.
 
 ## Limits
 

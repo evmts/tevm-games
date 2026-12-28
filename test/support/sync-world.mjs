@@ -12,6 +12,15 @@ export const alternating = {
     : data === "illegal" ? { ok: false, reason: "That move is illegal." } : { ok: true, state: [...state, data] }
 }
 
+/** Any seat may move at any time, so one player can have several moves on their way. */
+export const anySeat = {
+  initial: [],
+  step: (state, seat, data) => data === "illegal" ? { ok: false, reason: "That move is illegal." } : { ok: true, state: [...state, data] }
+}
+
+/** A rebased move keeps its first ID and gains its new turn: `id#7`. */
+const rootOf = (id) => id.replace(/#\d+$/, "")
+
 const clone = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 
 /** mulberry32. */
@@ -28,8 +37,10 @@ export function randomFrom(seed) {
 /**
  * `route(kind, device, attempt)` decides the fate of each request: the delays of the request and
  * of its answer, `null` for a message that is lost, and `twice` for a request delivered two times.
+ * `storageFails(kind)` makes one read or write of the disk throw. A tab whose save failed cannot be seen by
+ * another tab, so two of them may then send different moves for one turn. Every other promise still holds.
  */
-export function createWorld({ rules = alternating, route = () => ({ request: 1, reply: 1 }) } = {}) {
+export function createWorld({ rules = alternating, route = () => ({ request: 1, reply: 1 }), storageFails } = {}) {
   let now = 0
   let order = 0
   let ids = 0
@@ -39,6 +50,8 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
   const arrived = new Map()
   const tabs = new Map()
   const disks = new Map()
+  /** Every move that a device played and did not lose while its wallet was open. */
+  const history = new Map()
   const faults = []
 
   function schedule(run, ms, label = "timer") {
@@ -51,7 +64,7 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
     const key = `${device}:${move.turn}`
     const seen = arrived.get(key) ?? arrived.set(key, new Set()).get(key)
     seen.add(move.id)
-    assert.equal(seen.size, 1, `${device} sent two different moves for turn ${move.turn}`)
+    if (!storageFails) assert.equal(seen.size, 1, `${device} sent two different moves for turn ${move.turn}`)
     return authority.push(clone(move))
   }
 
@@ -79,8 +92,8 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
       rules, seat, sign, rebase, schedule,
       random: () => 0, newId: () => `${name}${++ids}`,
       storage: disk ? {
-        read: () => saved.text,
-        write: (text) => { if (saved.full) throw new Error("quota"); saved.text = text }
+        read: () => { if (storageFails?.("read")) throw new Error("blocked"); return saved.text },
+        write: (text) => { if (saved.full || storageFails?.("write")) throw new Error("quota"); saved.text = text }
       } : undefined,
       transport: {
         push: (move) => request("push", device, () => arrive(device, move), move.id),
@@ -109,6 +122,7 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
     const answer = tab.replica.play(data)
     if (answer.ok) {
       tab.played.push({ id: answer.id, data })
+      history.set(answer.id, { device: tab.device, data })
       assert.equal(tab.replica.view().moves.length, before.moves.length + 1, "the move is not visible at once")
     }
     return answer
@@ -116,7 +130,14 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
 
   /** The page dies without a goodbye. Its disk survives, and so do requests already on their way. */
   function crash(name) {
-    tabs.get(name).replica.close()
+    const { replica, device } = tabs.get(name)
+    // The page warned that a reload would forget what it could not save.
+    if (!replica.view().durable) {
+      for (const [id, move] of history) if (move.device === device && !disks.get(device).text?.includes(id)) history.delete(id)
+    }
+    // A move that was not signed yet never left the page and is not saved.
+    for (const move of replica.view().moves) if (move.status === "signing") history.delete(move.id)
+    replica.close()
     tabs.delete(name)
   }
 
@@ -145,6 +166,8 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
   function assertConverged() {
     if (faults.length) throw faults[0]
     const log = authority.pull()
+    const placed = log.map((event) => rootOf(event.id))
+    assert.equal(new Set(placed).size, placed.length, "one move holds two turns")
     for (const { name, replica } of tabs.values()) {
       const view = replica.view()
       assert.equal(view.broken, null, name)
@@ -162,14 +185,27 @@ export function createWorld({ rules = alternating, route = () => ({ request: 1, 
     const { replica, played } = tabs.get(name)
     const view = replica.view()
     for (const move of played) {
-      const fates = [view.moves, view.outcomes.map((outcome) => outcome.move)].flat().filter((other) => other.id === move.id)
+      const fates = [view.moves, view.outcomes.map((outcome) => outcome.move)].flat().filter((other) => rootOf(other.id) === rootOf(move.id))
       assert.equal(fates.length, 1, `${name} played ${move.data} and has ${fates.length} records of it`)
+    }
+  }
+
+  /** The same promise for the whole device: it holds in every open tab, whichever tab played and whichever died. */
+  function assertRemembered() {
+    for (const [id, { device, data }] of history) {
+      for (const tab of tabs.values()) {
+        if (tab.device !== device) continue
+        const view = tab.replica.view()
+        const fates = [...view.moves, ...view.outcomes.map((outcome) => outcome.move)].filter((other) => rootOf(other.id) === rootOf(id))
+        assert.equal(fates.length, 1, `${device} played ${data} and ${tab.name} has ${fates.length} records of it`)
+      }
     }
   }
 
   return {
     open, play, crash, run, fire, lose, schedule, authority, disks, tabs,
-    timers: () => [...timers], assertConverged, assertAccounted,
-    setRoute: (next) => { route = next }
+    timers: () => [...timers], assertConverged, assertAccounted, assertRemembered,
+    setRoute: (next) => { route = next },
+    setStorageFails: (next) => { storageFails = next }
   }
 }

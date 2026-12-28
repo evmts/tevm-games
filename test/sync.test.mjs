@@ -399,7 +399,7 @@ test("storage that fails is reported and does not block play", async () => {
   world.assertConverged()
 })
 
-for (const text of ["", "null", "{", "[]", '{"version":2}', '{"version":1,"log":[],"open":[{"id":"x","turn":4,"seat":0}],"outcomes":[]}',
+for (const text of ["", "null", "{", "[]", '{"version":1,"log":[],"open":[{"id":"x","turn":4,"seat":0}],"outcomes":[]}',
   '{"version":1,"log":[],"open":[{"id":"x","turn":0,"seat":1,"data":"a"}],"outcomes":[]}']) {
   test(`damaged storage is ignored: ${text || "empty"}`, async () => {
     const world = createWorld()
@@ -466,4 +466,247 @@ test("fateOf reads the log and nothing else", () => {
 
 test("a signed move cannot be configured to rebase", () => {
   assert.throws(() => createReplica({ rules: alternating, seat: 0, transport: {}, sign: async () => "", rebase: () => true }), /cannot be rebased/)
+})
+
+test("a page on plain http, such as a phone on the local network, can play", async () => {
+  // Browsers offer crypto.randomUUID only on https and localhost.
+  const held = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID")
+  Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined })
+  try {
+    const authority = createAuthority({ rules: alternating })
+    const replica = createReplica({ rules: alternating, seat: 0, transport: { push: async (move) => authority.push(move), pull: async () => authority.pull() } })
+    const played = replica.play("a")
+    assert.equal(played.ok, true, played.message)
+    assert.match(played.id, /^[0-9a-f]{32}$/)
+    await replica.sync()
+    assert.deepEqual(statuses(replica.view()), ["confirmed"])
+    replica.close()
+  } finally {
+    if (held) Object.defineProperty(globalThis.crypto, "randomUUID", held)
+    else delete globalThis.crypto.randomUUID
+  }
+})
+
+/** Two tabs of one browser: each has its own replica and shares one storage key. */
+function browser(authority, options = {}) {
+  let text = null
+  const gate = { push: true, pull: true }
+  const storage = { read: () => text, write: (next) => { text = next } }
+  const tabs = []
+  const tab = (more = {}) => {
+    const own = { push: true, pull: true, sent: [] }
+    const replica = createReplica({
+      rules: options.rules ?? anySeat, seat: 0, storage, schedule: () => () => {}, ...options, ...more,
+      transport: {
+        push: async (move) => { if (!own.push) throw new Error("offline"); own.sent.push(move); return authority.push(move) },
+        pull: async () => { if (!own.pull) throw new Error("offline"); return authority.pull() }
+      }
+    })
+    tabs.push(replica)
+    return { replica, own }
+  }
+  return { tab, storage, gate, close: () => tabs.forEach((replica) => replica.close()) }
+}
+const anySeat = { initial: [], step: (state, seat, data) => data === "illegal" ? { ok: false, reason: "No." } : { ok: true, state: [...state, data] } }
+
+test("two tabs that rebase one move play it once", async () => {
+  for (const late of [false, true]) {
+    const authority = createAuthority({ rules: anySeat })
+    const page = browser(authority, { rebase: () => true })
+    const a = page.tab(), b = page.tab()
+    await a.replica.start(); await b.replica.start()
+    a.own.push = b.own.push = false
+    a.replica.play("sticker")
+    await flush()
+    await b.replica.sync()
+    assert.equal(b.replica.view().undecided, 1, "the other tab holds the move too")
+    authority.push({ id: "rival", turn: 0, seat: 1, data: "rival" })
+    a.own.push = true
+    await a.replica.sync(); await a.replica.sync()
+    // The second tab learns of the lost turn before or after the move found its new one.
+    if (late) { authority.push({ id: "next", turn: authority.pull().length, seat: 1, data: "next" }) }
+    b.own.push = true
+    await b.replica.sync(); await b.replica.sync(); await a.replica.sync()
+    assert.equal(authority.state().filter((data) => data === "sticker").length, 1, JSON.stringify(authority.state()))
+    assert.deepEqual([a.replica.view().undecided, b.replica.view().undecided], [0, 0])
+    assert.deepEqual(a.replica.view().state, authority.state())
+    page.close()
+  }
+})
+
+test("another tab does not play a move that followed a lost one", async () => {
+  const authority = createAuthority({ rules: anySeat })
+  const page = browser(authority)
+  const a = page.tab(), b = page.tab()
+  await a.replica.start(); await b.replica.start()
+  a.own.push = a.own.pull = false
+  a.replica.play("first"); a.replica.play("second")
+  await flush()
+  authority.push({ id: "rival", turn: 0, seat: 1, data: "rival" })
+  b.replica.receive(authority.pull())
+  await b.replica.sync()
+  a.own.push = a.own.pull = true
+  await a.replica.sync(); await b.replica.sync()
+  assert.deepEqual(authority.state(), ["rival"])
+  for (const { replica } of [a, b]) assert.deepEqual(kinds(replica.view()), ["conflict", "dropped"])
+  page.close()
+})
+
+test("outcomes survive another tab, and a dismissed one does not come back", async () => {
+  const authority = createAuthority({ rules: anySeat })
+  const page = browser(authority)
+  const a = page.tab(), b = page.tab()
+  await a.replica.start(); await b.replica.start()
+  a.own.push = false
+  a.replica.play("mine")
+  authority.push({ id: "rival", turn: 0, seat: 1, data: "rival" })
+  await a.replica.sync()
+  assert.deepEqual(kinds(a.replica.view()), ["conflict"])
+  authority.push({ id: "next", turn: 1, seat: 1, data: "next" })
+  await b.replica.sync()
+  const again = page.tab()
+  await again.replica.start()
+  assert.deepEqual(kinds(again.replica.view()), ["conflict"], "the reason outlives the tab that learned it")
+  again.replica.dismiss()
+  assert.deepEqual(again.replica.view().outcomes, [])
+  authority.push({ id: "third", turn: 2, seat: 1, data: "third" })
+  await a.replica.sync(); await b.replica.sync()
+  const last = page.tab()
+  await last.replica.start()
+  for (const { replica } of [a, b, last]) assert.deepEqual(replica.view().outcomes, [])
+  page.close()
+})
+
+test("a wallet that never answers can be cancelled, and its late signature stays here", async () => {
+  const authority = createAuthority({ rules: anySeat })
+  const asked = []
+  const page = browser(authority, { sign: () => new Promise((resolve) => asked.push(resolve)) })
+  const { replica, own } = page.tab()
+  await replica.start()
+  assert.equal(replica.cancel(), false, "nothing to cancel")
+  replica.play("one")
+  assert.equal(replica.play("two").reason, "signing")
+  assert.equal(replica.cancel(), true)
+  assert.deepEqual([replica.view().state, kinds(replica.view())], [[], ["declined"]])
+  replica.play("two")
+  asked[0]("late"); asked[1]("signed")
+  await flush(); await replica.sync()
+  assert.deepEqual(own.sent.map((move) => [move.data, move.proof]), [["two", "signed"]])
+  assert.equal(replica.cancel(), false, "a signed move cannot be taken back")
+  page.close()
+})
+
+test("a damaged outcome in storage does not stop the match", async () => {
+  const authority = createAuthority({ rules: anySeat })
+  for (const damaged of [null, 3, {}, { kind: "conflict" }, { kind: "conflict", move: {} }]) {
+    const page = browser(authority)
+    page.storage.write(JSON.stringify({ version: 1, log: [], open: [], outcomes: [damaged] }))
+    const { replica } = page.tab()
+    await replica.start()
+    assert.deepEqual([replica.view().link, replica.view().outcomes], ["online", []])
+    page.close()
+  }
+})
+
+/** A tab whose view of storage can fail while the other tab's works. */
+const faulty = (storage) => {
+  const fault = { read: false, write: false }
+  return { fault, storage: {
+    read: () => { if (fault.read) throw new Error("blocked"); return storage.read() },
+    write: (text) => { if (fault.write) throw new Error("quota"); storage.write(text) }
+  } }
+}
+
+test("dismissing on a stopped page does not touch what another tab saved", async () => {
+  const authority = createAuthority({ rules: anySeat })
+  const page = browser(authority)
+  const a = page.tab(), b = page.tab()
+  await a.replica.start(); await b.replica.start()
+  a.replica.receive([{ id: "x", turn: 0, seat: 1, data: "illegal" }])
+  assert.notEqual(a.replica.view().broken, null)
+  b.own.push = false
+  const { id } = b.replica.play("mine")
+  a.replica.dismiss()
+  assert.deepEqual(JSON.parse(page.storage.read()).open.map((move) => move.id), [id])
+  b.own.push = true
+  await b.replica.sync()
+  assert.deepEqual(authority.pull().map((event) => event.id), [id])
+  page.close()
+})
+
+test("a tab that cannot read storage does not write over it", async () => {
+  const authority = createAuthority({ rules: anySeat })
+  const page = browser(authority)
+  const { fault, storage } = faulty(page.storage)
+  const a = page.tab(), b = page.tab({ storage })
+  await a.replica.start(); await b.replica.start()
+  a.own.push = false
+  const { id } = a.replica.play("mine")
+  fault.read = true
+  b.own.push = false
+  b.replica.play("other")
+  assert.equal(b.replica.view().durable, false)
+  assert.deepEqual(JSON.parse(page.storage.read()).open.map((move) => move.id), [id])
+  fault.read = false
+  a.own.push = b.own.push = true
+  await a.replica.sync(); await b.replica.sync(); await a.replica.sync()
+  assert.deepEqual(authority.pull().map((event) => event.data), ["mine"])
+  assert.deepEqual(b.replica.view().outcomes.map((outcome) => [outcome.kind, outcome.move.data, outcome.winner.data]), [["conflict", "other", "mine"]])
+  assert.equal(b.replica.view().durable, true)
+  page.close()
+})
+
+test("a page does not write over what a later version saved", async () => {
+  const page = browser(createAuthority({ rules: anySeat }))
+  const later = JSON.stringify({ version: 2, moves: ["new"] })
+  page.storage.write(later)
+  const { replica } = page.tab()
+  await replica.start()
+  assert.equal(replica.play("mine").ok, true)
+  await replica.sync()
+  assert.deepEqual([replica.view().state, replica.view().durable, page.storage.read()], [["mine"], false, later])
+  page.close()
+})
+
+test("a move that was sent but not saved is decided by the log, not by another tab", async () => {
+  for (const arrives of [true, false]) {
+    const authority = createAuthority({ rules: anySeat })
+    const page = browser(authority)
+    const { fault, storage } = faulty(page.storage)
+    const a = page.tab({ storage }), b = page.tab()
+    await a.replica.start(); await b.replica.start()
+    fault.write = true
+    a.own.push = b.own.push = false
+    const { id } = a.replica.play("unsaved")
+    b.replica.play("saved")
+    fault.write = false
+    await a.replica.sync()
+    assert.deepEqual([a.replica.view().state, a.replica.view().outcomes, a.replica.view().durable], [["saved"], [], false])
+    if (arrives) authority.push({ id, turn: 0, seat: 0, data: "unsaved" })
+    b.own.push = true
+    await b.replica.sync(); await a.replica.sync(); await b.replica.sync()
+    const [winner, loser] = arrives ? ["unsaved", "saved"] : ["saved", "unsaved"]
+    for (const { replica } of [a, b]) {
+      assert.deepEqual(replica.view().state, [winner])
+      assert.deepEqual(replica.view().outcomes.map((outcome) => [outcome.kind, outcome.move.data]), [["conflict", loser]])
+      assert.equal(replica.view().durable, true)
+    }
+    page.close()
+  }
+})
+
+test("a save that failed is tried again without another move", async () => {
+  const page = browser(createAuthority({ rules: anySeat }))
+  const { fault, storage } = faulty(page.storage)
+  const { replica, own } = page.tab({ storage })
+  await replica.start()
+  own.push = false
+  fault.write = true
+  replica.play("mine")
+  assert.equal(replica.view().durable, false)
+  fault.write = false
+  await replica.sync()
+  assert.equal(replica.view().durable, true)
+  assert.equal(JSON.parse(page.storage.read()).open.length, 1)
+  page.close()
 })

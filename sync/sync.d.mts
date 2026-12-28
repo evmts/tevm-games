@@ -134,6 +134,12 @@ export interface Replica<State, Data, Proof = unknown> {
   receive(log: ReadonlyArray<Move<Data, Proof>>): void
   /** Send and read now, for example on the browser's `online` event. */
   sync(): Promise<void>
+  /**
+   * Take back the move that waits for its signature, for a wallet that never answers. It ends as `declined`, and a
+   * signature that arrives later is not used. Returns `false` when no move waits.
+   */
+  cancel(): boolean
+  /** The player has read the outcomes in the current view. */
   dismiss(): void
   start(): Promise<void>
   close(): void
