@@ -85,7 +85,8 @@ export function makeClient(
   const signed = {
     read: (matchId: string) => sync(() => outbox.read(matchId)),
     save: (matchId: string, event: WireEvent) => sync(() => outbox.save(matchId, event)),
-    clear: (matchId: string) => sync(() => outbox.clear(matchId))
+    clear: (matchId: string) => sync(() => outbox.clear(matchId)),
+    saved: (matchId: string) => sync(() => outbox.saved(matchId))
   }
   let proof: ProofMode = Proof.TrustMeBro
   let issued = 0
@@ -371,11 +372,17 @@ export function makeClient(
     const event = parseWire(saved) catch () => null
     // Two accounts can share a browser. Leave the other account's move for that account to send.
     if (event !== null && event.seat !== opening.seats.indexOf(account)) return null
+    // The hub returned an older log than this browser has seen. It can still take the move later.
+    if (event !== null && event.turn > frame.turn + 1) return null
     effect function check(move: WireEvent) {
       try accept(opening, rules, frame, moveOf(move), signatureOf(move.signature))
       return move
     }
-    const checked = event === null ? null : check(event) catch () => null
+    const checked = event === null ? null : check(event) catch effect (cause) => {
+      // An interpreter that cannot run says nothing about the move, so nothing may replace it.
+      if (describe(cause).code === "runtime") throw describe(cause)
+      return null
+    }
     // Decided or damaged. The verified stream already says who holds the turn.
     if (checked === null && live.frame === frame) try signed.clear(matchId)
     return checked
@@ -409,12 +416,28 @@ export function makeClient(
   effect function stream(matchId: string) {
     const live = try sessionOf(matchId)
     let waiting: WireEvent | null = null
+    let refused: MatchStream["refused"] = null
     if (live !== null) {
       try pull(matchId, live)
+      const kept = parseWire(try signed.read(matchId)) catch () => null
       const unsent = try waitingMove(matchId, live)
+      if (unsent === null && kept !== null && kept.seat === live.opened.opening.seats.indexOf(account) && (try signed.read(matchId)) === null) {
+        // The turn was decided while this page was closed or away.
+        const holder = live.events[kept.turn - 1]
+        if (holder !== undefined && (holder.seat !== kept.seat || holder.moveData !== kept.data)) {
+          refused = { seq: kept.turn - 1, seat: kept.seat, moveData: kept.data, reason: "Another move already holds this turn." }
+        }
+      }
       if (unsent !== null) {
         // The stream below is still true when this fails, and it carries the waiting move.
-        deliver(matchId, live, unsent) catch () => undefined
+        refused = effect {
+          try deliver(matchId, live, unsent)
+          return null
+        } catch (cause) => {
+          const {code, message} = describe(cause)
+          return code === "undelivered" ? null
+            : { seq: unsent.turn - 1, seat: unsent.seat, moveData: unsent.data, reason: message }
+        }
         pull(matchId, live) catch () => undefined
         waiting = try waitingMove(matchId, live)
       }
@@ -422,7 +445,9 @@ export function makeClient(
     const current: MatchStream = {
       matchId, opponentSeated: live !== null, events: live === null ? [] : [...live.events],
       ...(live === null ? {} : {opening: live.opened.opening}),
-      outbox: waiting === null ? null : { seq: waiting.turn - 1, seat: waiting.seat, moveData: waiting.data }
+      outbox: waiting === null ? null
+        : { seq: waiting.turn - 1, seat: waiting.seat, moveData: waiting.data, saved: try signed.saved(matchId) },
+      refused
     }
     return current
   }
@@ -451,6 +476,10 @@ export function makeClient(
     if (waiting !== null) {
       if (waiting.data !== data) throw fail("signed", "You already signed another move for this turn. It is still being sent.")
       return try deliver(input.matchId, live, waiting)
+    }
+    const later = parseWire(try signed.read(input.matchId)) catch () => null
+    if (later !== null && later.seat === input.seat && later.turn > frame.turn + 1) {
+      throw fail("behind", "The game hub is missing moves that this browser has seen. Play again when it has caught up.")
     }
     const { move } = try propose(rules, frame, input.seat, data)
     const statement = moveMessage(opening, move)
@@ -537,12 +566,12 @@ export async function connectNetwork(options: NetworkOptions): Promise<NetworkCl
   const matches: MatchesPort = {
     watch: (matchId, onStream, onError) => {
       let open = true
-      let delivered = -2
+      let delivered = ""
       effect function tick() {
         const current = try client.stream(matchId)
-        const size = current.opponentSeated ? current.events.length : -1
-        if (open && size !== delivered) {
-          delivered = size
+        const shown = try stringifyJson([current.opponentSeated ? current.events.length : -1, current.outbox])
+        if (open && (shown !== delivered || current.refused)) {
+          delivered = shown
           try notify(() => onStream(current))
         }
         return current.opponentSeated ? 1000 : 4000
@@ -552,7 +581,7 @@ export async function connectNetwork(options: NetworkOptions): Promise<NetworkCl
           const pause = tick() catch effect (cause) => {
             // The first successful poll after an outage signals recovery even
             // if the table has not changed since the last delivery.
-            delivered = -2
+            delivered = ""
             if (open) try notify(() => onError(describe(cause)))
             return 4000
           }

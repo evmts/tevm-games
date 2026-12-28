@@ -16,6 +16,7 @@ import { FetchHttpClient } from "effect/http"
 import { AbiCodec, HttpTransport, Transport, waitForTransactionReceipt, readContract } from "@tevm/effect"
 import { VoltaireAbiCodecLive } from "@tevm/effect/voltaire"
 import { nodeGameLayer } from "../agent/runtime.mjs"
+import { GameRuntime, InvalidGameCall } from "../channel/Rules.vibe"
 import { stateAfter } from "../channel/Rules.vibe"
 import { publishGame } from "../network/agent.vibe"
 import { connectNetwork } from "../network/client.vibe"
@@ -114,7 +115,7 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
   const relay = await serveRelay({config,store,platform,builtins})
   await assert.rejects(serveRelay({config:{...config, rules:{lines:config.rules.takeaway, takeaway:config.rules.lines}},store,platform}))
   let prompts = 0
-  const connect = async (account, link = relay, outbox) => {
+  const connect = async (account, link = relay, outbox, host = platform) => {
     const wallet = {request:async ({method,params}) => {
       if (method === "eth_requestAccounts") return [account]
       if (method === "eth_signTypedData_v4") prompts++
@@ -122,7 +123,7 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       if (method === "eth_sendTransaction") await call("anvil_mine",["0x6"])
       return result
     }}
-    const client = await connectNetwork({config,wallet,platform,relay:link,builtins,outbox})
+    const client = await connectNetwork({config,wallet,platform:host,relay:link,builtins,outbox})
     t.after(()=>client.dispose())
     return client
   }
@@ -222,7 +223,7 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       assert.equal(disk.read(matchId)?.data, moveData, "another account in this browser must not erase the saved move")
       const after = await connect(accounts[seat], link, disk)
       const waiting = await deliveryOf(after, () => true)
-      assert.deepEqual(waiting.outbox, {seq,seat,moveData})
+      assert.deepEqual(waiting.outbox, {seq,seat,moveData,saved:true})
       offline = false
       const sent = await deliveryOf(after, stream => stream.events.length === seq + 1)
       assert.equal(sent.events[seq].moveData, moveData)
@@ -244,6 +245,67 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       assert.equal(stream.events[seq].moveData, moveData)
       assert.equal(stream.outbox, null)
       assert.equal(prompts, 4)
+    },
+    null,
+    async (seq, seat, moveData) => {
+      t.diagnostic("A hub that is behind after a reload, then a refusal when the move is sent again")
+      const disk = device(), asked = prompts
+      let broken = false
+      const breakable = Layer.effect(GameRuntime, Effect.map(GameRuntime, runtime => GameRuntime.of({
+        run: (...call) => broken ? Effect.fail(new InvalidGameCall({method:"step",reason:"unavailable"})) : runtime.run(...call)
+      }))).pipe(Layer.provide(gameLayer))
+      const before = await connect(accounts[seat], async request => {
+        if (request.method === "POST") throw new Error("offline")
+        return relay(request)
+      }, disk, Layer.merge(FetchHttpClient.layer, breakable))
+      await assert.rejects(before.matches.submit({matchId,seq,seat,moveData:"0x08"}), {code:"undelivered"})
+      // An interpreter that fails says nothing about the move.
+      broken = true
+      await assert.rejects(before.matches.submit({matchId,seq,seat,moveData:"0x08"}), {code:"runtime"})
+      assert.equal(disk.read(matchId)?.data, "0x08")
+      before.dispose()
+      // After the reload the hub answers from an old copy. The move must not be forgotten or replaced.
+      const behind = await connect(accounts[seat], async request => {
+        assert.equal(request.method, "GET", "nothing is sent to a hub that is behind")
+        const answer = await relay(request), log = JSON.parse(answer.body)
+        return {...answer,body:JSON.stringify({...log,events:log.events.slice(0,-2)})}
+      }, disk)
+      assert.equal((await deliveryOf(behind, () => true)).outbox, null)
+      await assert.rejects(behind.matches.submit({matchId,seq:seq-2,seat,moveData:"0x05"}), {code:"behind"})
+      assert.equal(disk.read(matchId).data, "0x08")
+      let refuse = true, signedMove, offline = false
+      const link = request => { if (offline && request.method === "POST") throw new Error("offline"); return relay(request) }
+      const after = await connect(accounts[seat], async request => {
+        if (request.method === "POST" && refuse) { refuse = false; return {status:422,body:JSON.stringify({code:"move",message:"Move rejected."})} }
+        return relay(request)
+      }, disk)
+      const told = await deliveryOf(after, stream => stream.refused)
+      assert.deepEqual([told.refused,told.outbox], [{seq,seat,moveData:"0x08",reason:"Move rejected."},null])
+      assert.equal(disk.read(matchId), null)
+      assert.equal(prompts, asked + 1)
+      // Another device takes the turn while this page is closed. The player hears about it after the reload.
+      for (const heard of ["the hub answers 409", "the log already has the winner"]) {
+        const page = await connect(accounts[seat], link, disk)
+        if (heard === "the hub answers 409") {
+          offline = true
+          await assert.rejects(page.matches.submit({matchId,seq,seat,moveData:"0x08"}), {code:"undelivered"})
+          offline = false
+          signedMove = disk.read(matchId)
+          const elsewhere = await connect(accounts[seat])
+          let reads = 0
+          const racing = await connect(accounts[seat], async request => {
+            const answer = await relay(request)
+            // The other device's move lands between this page's read and its send.
+            if (request.method === "GET" && ++reads === 1) await elsewhere.matches.submit({matchId,seq,seat,moveData})
+            return answer
+          }, disk)
+          assert.deepEqual((await deliveryOf(racing, stream => stream.refused)).refused?.moveData, "0x08", heard)
+        } else {
+          disk.save(matchId, signedMove)
+          assert.deepEqual((await deliveryOf(page, stream => stream.refused)).refused?.moveData, "0x08", heard)
+        }
+        assert.equal(disk.read(matchId), null)
+      }
     }
   ]
   for (const [seq, move] of [0,3,1,4,2].entries()) {
@@ -264,7 +326,7 @@ test("two wallets open and finish a paid match on a published WASM game, replay 
       assert.equal(posts,2)
       continue
     }
-    if (seq < 3) await interruptedMove[seq](seq, seat, "0x0" + move)
+    if (interruptedMove[seq]) await interruptedMove[seq](seq, seat, "0x0" + move)
     else await [p1,p2][seat].matches.submit({matchId,seq,seat,moveData:"0x0"+move})
   }
   // The module refuses an illegal move in every host: the game is over, and cell 0 is taken.

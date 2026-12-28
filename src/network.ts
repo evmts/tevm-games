@@ -79,12 +79,14 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
         let cancelled = false
         let stop: (() => void) | undefined
         const key = "arcade.channel.v1." + id
+        let known = 0
         const resume = async () => {
           try {
             const raw = localStorage.getItem(key)
             if (raw) {
               const { archive, game } = JSON.parse(raw) as {archive: ArchivedMatch; game: keyof typeof gameRules}
               const cached = await ruleRuntime.runPromise(replayArchive(id, archive, gameRules[game]))
+              known = cached.events.length
               if (!cancelled) stream(cached)
             }
           } catch { /* A damaged or inaccessible cache does not block live updates. */ }
@@ -102,7 +104,7 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
               } catch { /* Storage limits do not interrupt a live match. */ }
             }
             if (!cancelled) stream(live)
-          }, error)
+          }, error, known)
         }
         void resume().catch(e => { if (!cancelled) error(e) })
         return () => { cancelled = true; stop?.() }

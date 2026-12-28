@@ -177,7 +177,13 @@ export interface MatchStream {
   /** Free tables: the rematch, once a player opened it. */
   readonly next?: Hex | null
   /** A move this device signed for the next turn that the hub or table host has not confirmed yet. */
-  readonly outbox?: { readonly seq: number; readonly seat: Seat; readonly moveData: Hex } | null
+  readonly outbox?: {
+    readonly seq: number; readonly seat: Seat; readonly moveData: Hex
+    /** False when a reload would forget it. */
+    readonly saved?: boolean
+  } | null
+  /** A move from `outbox` that the hub has just refused, or whose turn another move holds. Given once. */
+  readonly refused?: { readonly seq: number; readonly seat: Seat; readonly moveData: Hex; readonly reason: string } | null
 }
 
 export interface MatchesPort {

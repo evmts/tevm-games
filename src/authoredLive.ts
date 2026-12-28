@@ -55,7 +55,10 @@ function guard<A>(work: Promise<A>): Promise<A> {
 
 function liveBridgeFor(game: string) {
   const platform = browserChainPlatform
-  const outbox = storedOutbox({ get: stored, set: store })
+  const storage = storedOutbox({ get: stored, set: store })
+  /** Counts signatures saved by this page. */
+  let signatures = 0
+  const outbox: typeof storage = { ...storage, save(id, event) { signatures += 1; storage.save(id, event) } }
   const signerRuntime = (config: NetworkConfig, wallet: Eip1193Provider) =>
     ManagedRuntime.make(Layer.mergeAll(chainLayer(config, platform), CustomTransport(wallet)))
   const start = async () => {
@@ -88,6 +91,8 @@ function liveBridgeFor(game: string) {
   let moved = 0
   /** Ends when the wallet has answered the last move it was shown and the move was sent. */
   let asking: Promise<unknown> = Promise.resolve()
+  /** Stops waiting for the wallet that holds the last move. */
+  let stopAsking = () => {}
 
   const key = TABLE_KEY + game
   const saved = (): Saved => {
@@ -252,15 +257,25 @@ function liveBridgeFor(game: string) {
       const { turn, seat, state } = last
       return { matchId, turn, scene: await guard(ruleRuntime.runPromise(previewMove(signedHistory, state as Hex, seat, data.trim()))) }
     },
+    /** Take back a move the wallet has not signed. A signature that arrives later is not used. */
+    takeBack() { stopAsking() },
     /** Sign `data` with the wallet as the seated account and submit it to the hub. */
     async move(matchId: string, data: string): Promise<TableView> {
       losses.delete(matchId)
       const { api } = await service()
       const { runtime, account } = seated()
       if (!navigator.onLine || last?.phase === "offline") throw new Error("Reconnect before signing a move.")
-      const playing = runtime.runPromise(api.play(game, matchId, account, data.trim(), watching === matchId ? signedHistory?.count : undefined))
+      const waiting = new AbortController(), before = signatures
+      stopAsking = () => waiting.abort()
+      const playing = runtime.runPromise(
+        api.play(game, matchId, account, data.trim(), watching === matchId ? signedHistory?.count : undefined), { signal: waiting.signal })
       asking = playing.catch(() => {})
       const played = await playing.catch((cause: unknown) => {
+        if (waiting.signal.aborted) {
+          // A move is saved as soon as it is signed. From then on only the hub decides it, and it may have done so.
+          if (signatures !== before || outbox.read(matchId) !== null) return "Your move was already signed, so it cannot be taken back."
+          throw new Error("You took the move back. If your wallet still shows it, decline it there.")
+        }
         const { code, message } = describe(cause)
         if (code !== "undelivered") throw new Error(message)
         return message

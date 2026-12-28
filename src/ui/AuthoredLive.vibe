@@ -64,7 +64,9 @@ const AuthoredLiveMessage = UiSchema.TaggedEnum({
   SucceededDrawMove: { preview: Preview },
   FailedDrawMove: {},
   SucceededSignMove: { table: TableView },
-  FailedSignMove: { matchId: Schema.String, reason: Schema.String }
+  FailedSignMove: { matchId: Schema.String, reason: Schema.String },
+  ClickedTakeBack: {},
+  TookBack: {}
 })
 type AuthoredLiveMessage = typeof AuthoredLiveMessage.Type
 const Msg = AuthoredLiveMessage
@@ -120,6 +122,16 @@ class SignMove extends Command.Service<SignMove>()("arcade/SignMove", {
     return try Effect.tryPromise({ try: async () => liveBridge().move(matchId, data), catch: reasonOf })
       .pipe(Effect.map(table => Msg.SucceededSignMove({ table })),
         Effect.catch(reason => Effect.succeed(Msg.FailedSignMove({ matchId, reason }))))
+  })
+}
+
+class TakeBack extends Command.Service<TakeBack>()("arcade/TakeBack", {
+  args: {}, success: AuthoredLiveMessage
+}) {
+  // The move that was waiting then ends as FailedSignMove, which gives the board back.
+  static readonly layer = this.toLayer(effect () => {
+    try Effect.sync(() => liveBridge().takeBack())
+    return Msg.TookBack()
   })
 }
 
@@ -204,6 +216,8 @@ export const AuthoredLiveNoDeps = Html.component({
         ? $.model
         : $.evolve({ signing: true, preview: null, error: "" })
           .run(DrawMove.make({ matchId: $.model.matchId, data })).run(SignMove.make({ matchId: $.model.matchId, data })),
+    ClickedTakeBack: ($) => $.model.signing ? $.evolve({}).run(TakeBack.make({})) : $.model,
+    TookBack: ($) => $.model,
     SucceededDrawMove: ($, { preview }) => $.model.signing ? $.evolve({ preview: () => preview }) : $.model,
     FailedDrawMove: ($) => $.model,
     SucceededSignMove: ($, { table }) =>
@@ -244,6 +258,7 @@ export const AuthoredLiveNoDeps = Html.component({
         : table.phase === "offline" ? "Offline · signed moves replayed on this device."
         : table.phase === "waiting" ? "Waiting for a second player to join."
         : table.phase === "opening" ? "Base is confirming this table. " + table.note
+        : waiting !== "" && table.note !== "" ? table.note
         : waiting !== "" ? "Your move " + waiting + " is signed and saved. Sending it again."
         : table.phase === "playing" && m.signing ? "Confirm the move in your wallet."
         : table.phase === "playing" ? (seat < 0 ? "Live. You are watching." : "Live. Sign a move when it is your turn.")
@@ -268,7 +283,8 @@ export const AuthoredLiveNoDeps = Html.component({
         : seat >= 0 ? [
           h.label.children("Live move bytes (hex)", h.input.value(m.data).on("input", ({ value }) => Msg.UpdatedMove({ data: value }))),
           h.div.class("row").children(
-            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign({data: m.data}), m.signing || waiting !== "", "btn btn-primary")
+            press(m.signing ? "Waiting for the wallet" : "Sign and submit as seat " + seat, Msg.ClickedSign({data: m.data}), m.signing || waiting !== "", "btn btn-primary"),
+            ...(m.signing ? [press("Take back the move", Msg.ClickedTakeBack(), false, "btn btn-quiet")] : [])
           )
         ]
         : m.account === "" ? [h.div.class("row").children(connect())]
@@ -349,5 +365,5 @@ export const AuthoredLiveNoDeps = Html.component({
 })
 
 export const AuthoredLive = AuthoredLiveNoDeps.pipe(Component.provide(
-  Layer.mergeAll(LoadTables.layer, QuoteFee.layer, PayFee.layer, ReadTable.layer, DrawMove.layer, SignMove.layer)
+  Layer.mergeAll(LoadTables.layer, QuoteFee.layer, PayFee.layer, ReadTable.layer, TakeBack.layer, DrawMove.layer, SignMove.layer)
 ))

@@ -5,7 +5,9 @@ export function subscribeLive(
   connect: () => Promise<Pick<MatchesPort, "watch">>,
   id: string,
   stream: (current: MatchStream) => void,
-  error: (cause: unknown) => void
+  error: (cause: unknown) => void,
+  /** How many moves this device has already verified. */
+  known = 0
 ): Unsubscribe {
   let closed = false
   let stop: Unsubscribe | undefined
@@ -18,7 +20,13 @@ export function subscribeLive(
       if (closed) return
       const unsubscribe = matches.watch(
         id,
-        current => { if (!closed) stream(current) },
+        current => {
+          if (closed) return
+          // Showing the shorter log would offer the player a turn that they may have signed already.
+          if (current.events.length < known) return error(new Error("The game hub is missing moves that this device has saved. You can play when it has caught up."))
+          known = current.events.length
+          stream(current)
+        },
         cause => { if (!closed) error(cause) }
       )
       if (closed) unsubscribe()

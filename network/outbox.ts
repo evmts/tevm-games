@@ -10,6 +10,8 @@ export interface Outbox {
   read(matchId: string): unknown
   save(matchId: string, event: WireEvent): void
   clear(matchId: string): void
+  /** False when a reload would forget the move, because storage is full or refused. */
+  saved(matchId: string): boolean
 }
 
 /** Synchronous text storage, such as localStorage behind a try block. */
@@ -17,6 +19,9 @@ export interface TextStorage {
   get(key: string): string | null
   set(key: string, value: string | null): void
 }
+
+/** What a page says while a move is only in its memory. */
+export const UNSAVED = "This browser could not save your signed move. Keep this page open until it is sent."
 
 /** Keeps a copy in memory, so a browser that refuses storage still never signs twice in one visit. */
 export function storedOutbox(storage: TextStorage, prefix = "arcade.signed.v1."): Outbox {
@@ -32,6 +37,10 @@ export function storedOutbox(storage: TextStorage, prefix = "arcade.signed.v1.")
     save(matchId, event) {
       memory.set(matchId, event)
       try { storage.set(prefix + matchId, JSON.stringify(event)) } catch { /* `memory` holds it. */ }
+    },
+    saved(matchId) {
+      const held = memory.get(matchId)
+      try { return held === undefined || JSON.parse(storage.get(prefix + matchId) ?? "null")?.signature === held.signature } catch { return false }
     },
     clear(matchId) {
       memory.delete(matchId)

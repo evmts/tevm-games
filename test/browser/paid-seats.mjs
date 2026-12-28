@@ -239,6 +239,27 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
     await live(author).getByRole("alert").waitFor()
     assert.equal(await sceneOf(live(author)),openingScene)
     assert.deepEqual(await boardPixels(author.page,live(author)),openingScreen)
+    // A wallet that never answers does not hold the table. A signature that arrives afterwards is not used.
+    const opened = Promise.withResolvers(), late = Promise.withResolvers(), signed = Promise.withResolvers()
+    author.signing.before = async () => { opened.resolve(); await late.promise; signed.resolve() }
+    await pickTakeaway(live(author),3)
+    await opened.promise
+    await redrawn(live(author),openingScene)
+    await capture(author.page,"authored-take-back")
+    await author.button("Take back the move",live(author)).click()
+    await live(author).getByRole("alert").filter({hasText:"You took the move back."}).waitFor()
+    assert.equal(await sceneOf(live(author)),openingScene)
+    assert.equal(await author.button("Sign and submit as seat 0",live(author)).isEnabled(),true)
+    const sent = []
+    const watchSends = request => { if (request.method() === "POST" && request.url().endsWith("/events")) sent.push(request.url()) }
+    author.page.on("request",watchSends)
+    late.resolve()
+    await signed.promise
+    // Two reads of the table: a saved move would have been sent by now.
+    for (let read = 0; read < 2; read++) await author.page.waitForResponse(response => /\/matches\/[^/]+(\/events)?$/.test(new URL(response.url()).pathname))
+    author.page.off("request",watchSends)
+    assert.deepEqual(sent,[])
+    assert.equal(await author.page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith("arcade.signed."))),false)
     author.signing.before = async () => {}
     // The hub refuses a move. The reason survives leaving the table, because it is given only once.
     const refusal = "Your move was not used: 0x03. The game hub refused the move (422)."
@@ -329,7 +350,23 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
         assert.equal(await live(wallet).getByRole("alert").count(),0)
         wallet.signing.before = async () => {}
         await wallet.page.unroute(base)
-      } else await pickTakeaway(live(wallet),move)
+      } else {
+        // The hub records the move, but its answer is slow. The page's own reading of the log finds the move first.
+        const release = Promise.withResolvers()
+        await wallet.page.route("**/api/matches/*/events",async route=>{
+          const answer = await route.fetch()
+          await release.promise
+          await route.fulfill({response:answer}).catch(()=>{})
+        })
+        await pickTakeaway(live(wallet),move)
+        await players[1-seat].page.locator("[data-live-state]").filter({hasText:"0x0a01"}).waitFor()
+        await wallet.page.waitForFunction(()=>!Object.keys(localStorage).some(key=>key.startsWith("arcade.signed.")))
+        await wallet.button("Take back the move",live(wallet)).click()
+        await wallet.button("Take back the move",live(wallet)).waitFor({state:"detached"})
+        assert.equal(await live(wallet).getByRole("alert").count(),0,"A recorded move is not reported as taken back.")
+        release.resolve()
+        await wallet.page.unroute("**/api/matches/*/events")
+      }
       remaining -= move
       const expected = "0x"+Buffer.from([remaining,1-seat]).toString("hex")
       for (const participant of players) {
@@ -362,7 +399,7 @@ export async function verifyAuthoredMatch({config,call,accounts,authorData,relay
         await peer.page.getByLabel("Live move bytes (hex)").waitFor()
       }
     }
-    assert.equal(author.requests.filter(method=>method==="eth_signTypedData_v4").length,5,"three moves, one declined and one refused")
+    assert.equal(author.requests.filter(method=>method==="eth_signTypedData_v4").length,6,"three moves, one declined, one taken back and one refused")
     assert.equal(peer.requests.filter(method=>method==="eth_signTypedData_v4").length,2)
     await peer.page.goto(new URL("/#/games",peerHost.url).href)
     await peer.button("Play").click()

@@ -12,7 +12,7 @@ import { participant } from "../network/agent.vibe"
 import { BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, type NetworkConfig } from "../network/config.vibe"
 import { readGame, uintField } from "../network/lobby.vibe"
 import { moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "../network/wire.vibe"
-import { memoryOutbox, type Outbox } from "../network/outbox.ts"
+import { memoryOutbox, UNSAVED, type Outbox } from "../network/outbox.ts"
 
 // Paid live tables for any published game module. `game` is always the Keccak-256 of the
 // module bytes. Every lobby and match rule lives in `participant` (network/agent.vibe): this
@@ -50,7 +50,7 @@ export interface TableView {
   readonly turn: number
   /** 0 running, 1 seat 0 won, 2 seat 1 won, 3 draw. */
   readonly result: number
-  /** Why the signed state is not shown yet, when it is not. */
+  /** Why the signed state is not shown yet, when it is not. With `waiting`, why a reload would forget that move. */
   readonly note: string
   /** A move signed in this browser that the hub has not recorded, as hex, or "". `state` excludes it. */
   readonly waiting: string
@@ -310,7 +310,8 @@ export function liveTables(config: NetworkConfig, send: Send, outbox: Outbox = m
     const view: TableView = {
       ...seats, phase: closed !== "" ? closed : frame.result !== 0 ? "finished" : "playing",
       scene: (try projectBoard(seen.runtime, (waiting?.frame ?? frame).state)) ?? "",
-      state: frame.state, turn: frame.turn, result: frame.result, note: "",
+      state: frame.state, turn: frame.turn, result: frame.result,
+      note: waiting === null || (try sync(() => outbox.saved(matchId))) ? "" : UNSAVED,
       waiting: waiting?.event.data ?? "", lost
     }
     const transcript: SavedTranscript = {archive,runtime:seen.runtime,head:frame.head,count:frame.turn}

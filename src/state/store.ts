@@ -8,6 +8,7 @@
  * result of replaying the canonical signed event stream through
  * `port.engine`, the same engine practice tables use.
  */
+import { UNSAVED } from "../../network/outbox.ts"
 import { fateOf } from "../../sync/sync.mjs"
 import { byteHex, decode, describeMove, GAME_COPY, GAME_KINDS, isPaidGame, optionsOf } from "../games.ts"
 import { decodeRecord, encodeRecord, parseRecordFile, recordFile, type MatchRecord } from "../record.ts"
@@ -110,7 +111,7 @@ interface Table {
   events: ReadonlyArray<SignedEvent>
   trail: Array<Hex>
   /** Live: the local player's move, applied locally, not yet in the stream. */
-  pending: { seq: number; seat: Seat; moveData: Hex; state: Hex; delivery: "sending" | "waiting" } | null
+  pending: { seq: number; seat: Seat; moveData: Hex; state: Hex; delivery: "sending" | "waiting"; saved?: boolean } | null
   queue: Promise<void>
   stop: Unsubscribe | null
 }
@@ -804,7 +805,18 @@ export class ArcadeStore {
           `Your move was not used: ${describeMove(table.game, moveData)}.`
       }
     }
+    const refused = stream.refused
+    if (refused) {
+      // The player may have made another move for that turn since. That one is still theirs to sign.
+      if (table.pending?.seq === refused.seq && table.pending.moveData === refused.moveData) table.pending = null
+      const winner = events[refused.seq]
+      const lost = `Your move was not used: ${describeMove(table.game, refused.moveData)}.`
+      table.error = winner
+        ? `Another device played this turn first: ${describeMove(table.game, winner.moveData)}. ${lost}`
+        : `${lost} ${refused.reason}`
+    }
     const saved = stream.outbox
+    if (saved && table.pending?.seq === saved.seq) table.pending.saved = saved.saved !== false
     if (table.pending === null && saved && saved.seq === events.length && result === 0) {
       const outcome = await this.port.engine.step(table.game, head, saved.seat, saved.moveData)
       if (this.table !== table) return
@@ -1229,6 +1241,7 @@ export class ArcadeStore {
         return seat !== null && winner === seat ? "You win." : `Seat ${winner} wins.`
       }
       case "playing":
+        if (table.pending?.delivery === "waiting" && table.pending.saved === false) return UNSAVED
         if (table.pending?.delivery === "waiting") return "Your move is signed and saved. Sending it again."
         if (table.pending !== null) return "Your move is pending confirmation."
         if (seat === null) return `Seat ${turn} to move.`

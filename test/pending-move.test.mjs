@@ -9,6 +9,8 @@ import { describe } from "../network/config.vibe"
 import { verdictOf } from "../network/wire.vibe"
 import { Effect } from "effect"
 import { ArcadeStore } from "../src/state/store.ts"
+import { subscribeLive } from "../src/subscribeLive.ts"
+import { storedOutbox, UNSAVED } from "../network/outbox.ts"
 
 const matchId = "round-1"
 const played = (seq, seat, moveData) => ({ seq, seat, moveData, signature: "0x01" })
@@ -38,7 +40,8 @@ async function seated(submit) {
   await store.start()
   const emit = async (events, outbox) => { deliver({ matchId, opponentSeated: true, events, outbox }); await flush() }
   await emit([])
-  return { store, emit, table: () => store.snapshot().table }
+  const stream = async (more) => { deliver({ matchId, opponentSeated: true, ...more }); await flush() }
+  return { store, emit, stream, table: () => store.snapshot().table }
 }
 
 test("a move without an answer stays on the board and becomes confirmed", async () => {
@@ -125,4 +128,59 @@ test("only the hub's own refusal of the move ends it", async () => {
   // A broken interpreter is not a refusal. An illegal move is.
   assert.equal(describe({ _tag: "InvalidGameCall", method: "step", reason: "unavailable" }).code, "runtime")
   assert.equal(describe({ _tag: "InvalidGameCall", method: "step", reason: "revert" }).code, "move")
+})
+
+test("a saved move that the hub refuses later leaves the board and says why", async () => {
+  const { store, table, stream } = await seated(async () => { throw failure("undelivered") })
+  await store.playMove(2)
+  await stream({ events: [], outbox: null, refused: { seq: 0, seat: 0, moveData: "0x02", reason: "Move rejected." } })
+  assert.deepEqual([table().moves, table().remaining], [[], 13])
+  assert.match(table().error, /^Your move was not used: .+\. Move rejected\.$/)
+  assert.notDeepEqual(table().options, [], "the player can move again")
+})
+
+test("a refusal of an older move leaves the move the player made since", async () => {
+  const { store, table, stream } = await seated(() => new Promise(() => {}))
+  void store.playMove(3)
+  await flush()
+  await stream({ events: [], outbox: null, refused: { seq: 0, seat: 0, moveData: "0x02", reason: "Move rejected." } })
+  assert.equal(table().remaining, 10, "the wallet still asks for the second move")
+  assert.match(table().error, /Move rejected/)
+})
+
+test("a saved move that lost its turn while the page was closed names the winner", async () => {
+  const { table, stream } = await seated(async () => {})
+  await stream({ events: [played(0, 0, "0x03")], outbox: null, refused: { seq: 0, seat: 0, moveData: "0x01", reason: "Another move already holds this turn." } })
+  assert.match(table().error, /^Another device played this turn first: .+3.*\. Your move was not used: .+1.*\.$/)
+})
+
+test("a move that the browser could not save says so", async () => {
+  const { store, table, stream } = await seated(async () => { throw failure("undelivered") })
+  await store.playMove(2)
+  await stream({ events: [], outbox: { seq: 0, seat: 0, moveData: "0x02", saved: false } })
+  assert.equal(table().status, UNSAVED)
+  await stream({ events: [], outbox: { seq: 0, seat: 0, moveData: "0x02", saved: true } })
+  assert.equal(table().status, "Your move is signed and saved. Sending it again.")
+
+  const event = { turn: 1, signature: "0x01" }
+  const disk = new Map()
+  const full = storedOutbox({ get: key => disk.get(key) ?? null, set() { throw new Error("quota") } })
+  full.save("m", event)
+  assert.deepEqual([full.read("m"), full.saved("m")], [event, false])
+  const kept = storedOutbox({ get: key => disk.get(key) ?? null, set: (key, value) => { disk.set(key, value) } })
+  kept.save("m", event)
+  assert.deepEqual([kept.saved("m"), storedOutbox({ get: key => disk.get(key), set() {} }).saved("m")], [true, true])
+})
+
+test("a hub that returns fewer moves than this device has does not take the board back", async () => {
+  let deliver
+  const seen = [], errors = []
+  const stop = subscribeLive(async () => ({ watch(_id, stream) { deliver = stream; return () => {} } }), matchId, stream => seen.push(stream.events.length), cause => errors.push(cause.message), 1)
+  await flush()
+  const log = count => ({ matchId, opponentSeated: true, events: Array.from({ length: count }, (_, seq) => played(seq, seq % 2, "0x01")) })
+  for (const count of [0, 1, 2, 1, 2]) deliver(log(count))
+  stop()
+  assert.deepEqual(seen, [1, 2, 2])
+  assert.equal(errors.length, 2)
+  assert.match(errors[0], /missing moves/)
 })
