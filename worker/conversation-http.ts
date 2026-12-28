@@ -80,10 +80,12 @@ export function conversationPath(path: string) {
   return path === "/api/conversations" || path.startsWith("/api/conversations/") || path.startsWith("/api/attach/")
 }
 export async function routeConversation(request: Request, namespace: DurableObjectNamespace): Promise<Response> {
+  const started = Date.now()
   const url = new URL(request.url)
   const origin = request.headers.get("origin")
   const appOrigin = url.origin === productionWorkerOrigin ? publicSite : url.origin
   if (origin !== null && origin !== url.origin && origin !== appOrigin && origin !== "tevm-game://local" && origin !== "null") return json({error:"Origin is not allowed"}, 403)
+  let response: Response
   try {
     if (request.method === "OPTIONS") return withCors(request, new Response(null,{status:204}))
     if (request.method !== "GET" && request.method !== "POST") reject(405,"Unsupported method")
@@ -106,12 +108,21 @@ export async function routeConversation(request: Request, namespace: DurableObje
     const stub = namespace.get(namespace.idFromName("arcade-conversations-v1-" + id[0]))
     const ip = request.headers.get("CF-Connecting-IP") ?? "local"
     // Fixed shards bound object creation even if an anonymous client supplies millions of distinct IDs.
-    const response = await stub.fetch("https://conversation.internal/dispatch", {
+    const result = await stub.fetch("https://conversation.internal/dispatch", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
         id, op:create ? "create" : attach ? attach[1] : match?.[2] || "read", credential,
         source:(await digest("arcade.conversation.source:"+ip)).slice(0,12), origin:appOrigin, body
       })
     })
-    return withCors(request,response)
-  } catch (error) { return withCors(request, errorResponse(error)) }
+    response = withCors(request, result)
+  } catch (error) { response = withCors(request, errorResponse(error)) }
+  if (response.status >= 500 && response.status < 600) {
+    console.error({
+      event: "conversation_request_failed",
+      route: url.pathname.startsWith("/api/attach/") ? "attach" : "conversations",
+      status: response.status,
+      durationMs: Math.max(0, Date.now() - started)
+    })
+  }
+  return response
 }
