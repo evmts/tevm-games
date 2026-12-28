@@ -96,6 +96,7 @@ bun run build
 bun run test:browser                 # every suite that needs no outside network
 bun run test:browser guest commands  # named suites
 bun run test:browser --network       # also the suites that read public Base
+ARCADE_BROWSER=webkit bun run test:browser guest   # the invitation journey in WebKit or firefox
 ```
 
 `commands` needs `cast`, `offline` needs Zig 0.16.0, and `paid-seats` needs `solc` and Foundry. `paid-seats` runs paid seat recovery and wallet actions against contracts on a local Anvil.

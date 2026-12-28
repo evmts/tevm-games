@@ -80,7 +80,7 @@ The tests assert the behavior. The figures are from the run on 28 December 2026,
 
 | Claim | Evidence |
 | --- | --- |
-| A guest with no history or wallet joins on a phone, plays offline, reloads, finishes, and a stranger replays the file | [`test/browser/guest.mjs`](../test/browser/guest.mjs) |
+| In Chromium, WebKit and Firefox, a guest with no history or wallet joins on a phone, plays offline, reloads, finishes, and a stranger replays the file. The phone is a phone-sized window, not a device | [`test/browser/guest.mjs`](../test/browser/guest.mjs) |
 | A move is neither lost nor played twice across lost answers, outages, full storage, two tabs and host restarts | [`test/guest.test.mjs`](../test/guest.test.mjs), [`test/guest-store.test.mjs`](../test/guest-store.test.mjs) |
 | The production Worker holds the table across a restart. The median time from signing to the opponent's screen was 73 ms with both players and the Worker on one machine, so it excludes the network | [`test/guest-worker.test.mjs`](../test/guest-worker.test.mjs) |
 | One network is refused its 21st table in a minute, and its open tables keep working. The test counts exactly; Cloudflare counts approximately | [`test/guest-worker.test.mjs`](../test/guest-worker.test.mjs) |

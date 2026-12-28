@@ -6,7 +6,9 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "@playwright/test")
+// ARCADE_BROWSER is chromium, webkit (the engine of every iPhone browser) or firefox.
+const engine = process.env.ARCADE_BROWSER || "chromium"
+const { [engine]: launcher } = await import(process.env.PLAYWRIGHT_MODULE || "@playwright/test")
 const cwd = new URL("../../", import.meta.url)
 const directory = await mkdtemp(join(tmpdir(), "arcade-guest-browser-"))
 const env = { ...process.env, ARCADE_DATA_DIR: directory, ARCADE_PORT: "0" }
@@ -20,7 +22,7 @@ try {
     server.once("exit", () => reject(new Error("Local client exited. " + log)))
     server.stdout.on("data", data => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]) })
   })
-  browser = await chromium.launch()
+  browser = await launcher.launch()
   const errors = []
   const shots = process.env.ARCADE_SCREENSHOT_DIR
   if (shots) await mkdir(shots, { recursive: true })
@@ -50,7 +52,7 @@ try {
   await save(host.page, "invite")
 
   // The guest is on a phone, has never been here and has no wallet.
-  const guest = await person({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" })
+  const guest = await person({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: "dark", ...(engine === "firefox" ? {} : { isMobile: true }) })
   await guest.page.goto(link)
   await guest.button("Take your seat").waitFor()
   assert.match(await guest.page.locator(".invite").innerText(), /No account, wallet or download/)
@@ -85,10 +87,11 @@ try {
   await save(guest.page, "turn")
   // The host waits, and puts a reminder where the invitation went.
   assert.equal(await guest.page.locator("[data-remind]").count(), 0)
-  await host.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: url })
+  // Only Chromium lets a test read the clipboard back.
+  if (engine === "chromium") await host.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: url })
   await host.button("Send a reminder").click()
   await host.page.locator("[data-remind=copied]").waitFor()
-  assert.equal(await host.page.evaluate(() => navigator.clipboard.readText()), "Your move in Volley. " + link)
+  if (engine === "chromium") assert.equal(await host.page.evaluate(() => navigator.clipboard.readText()), "Your move in Volley. " + link)
   await save(host.page, "reminder")
 
   // The guest loses the network, plays anyway, closes the page, and comes back online.
