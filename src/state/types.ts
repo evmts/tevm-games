@@ -31,6 +31,16 @@ export type IntentKind =
   | "load-endpoint"
   | "copy-endpoint"
   | "dismiss-notice"
+  | "open-guest"
+  | "visit-guest"
+  | "join-guest"
+  | "copy-invite"
+  | "share-invite"
+  | "rematch"
+  | "show-move"
+  | "open-record"
+  | "save-record"
+  | "copy-record"
 
 /**
  * A flat record: `kind` selects the intent, the other fields are its
@@ -41,6 +51,10 @@ export type IntentKind =
  *   request-join    lobbyId
  *   start-practice  game
  *   play-move       move (the single moveData byte, 0..255)
+ *   open-guest      game, move (the seat to hold: 0 moves first)
+ *   visit-guest     lobbyId (the free table's ID)
+ *   show-move       move (how many moves to show, or -1 for the latest)
+ *   open-record     lobbyId (the text of a replay link or a saved record file, or null to choose a file)
  */
 export interface Intent {
   readonly kind: IntentKind
@@ -60,6 +74,8 @@ export interface CatalogView {
   readonly phase: Load
   readonly cells: ReadonlyArray<number>
   readonly total: number
+  /** A Base lobby can host this game. */
+  readonly paid: boolean
 }
 
 export interface LobbyView {
@@ -97,7 +113,8 @@ export interface MoveView {
 export interface TableView {
   readonly agentConfig: string | null
   readonly matchId: string | null
-  readonly mode: "practice" | "live"
+  /** `guest` is a free table or a replayed record. */
+  readonly mode: "practice" | "live" | "guest"
   readonly game: GameKind
   readonly gameName: string
   /** The local player's seat in a live match. `null` in practice. */
@@ -112,6 +129,31 @@ export interface TableView {
   readonly moves: ReadonlyArray<MoveView>
   readonly result: number
   readonly error: string | null
+  readonly guest: GuestView | null
+  /** How many moves the board shows. `null` follows the latest one. */
+  readonly shown: number | null
+}
+
+export interface GuestView {
+  /**
+   * `visitor` may still take the seat, `player` holds one, `watcher` only looks on,
+   * and `record` replays a saved match without a host.
+   */
+  readonly role: "visitor" | "player" | "watcher" | "record"
+  /** The invitation. The same link reopens the table and lets others watch. */
+  readonly link: string
+  readonly copied: boolean
+  readonly canShare: boolean
+  readonly rematch: "none" | "offer" | "ready"
+  /** The link that contains the whole match. Null before the first move. */
+  readonly record: string | null
+  readonly recordCopied: boolean
+}
+
+export interface GuestTableView {
+  readonly id: string
+  readonly gameName: string
+  readonly status: string
 }
 
 export interface EndpointView {
@@ -138,6 +180,10 @@ export interface ArcadeView {
   readonly lobbies: LobbiesView
   readonly confirm: ConfirmView | null
   readonly table: TableView | null
+  /** Free tables this device holds a seat at. */
+  readonly guestTables: ReadonlyArray<GuestTableView>
+  /** False in hosts without free tables. */
+  readonly canInvite: boolean
   readonly endpoint: EndpointView
   readonly notice: string | null
 }

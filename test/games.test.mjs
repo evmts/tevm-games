@@ -11,8 +11,8 @@ const artifacts = JSON.parse(await readFile(new URL("../generated/games.json", i
 const host = typeof runtime.nodeGameLayer === "function" ? await runtime.nodeGameLayer() : runtime.nodeGameLayer
 const run = effect => Effect.runPromise(Effect.provide(effect, host))
 
-test("generated games are exactly the two Zig modules", () => {
-  assert.deepEqual(Object.keys(artifacts).sort(), ["lines", "takeaway"])
+test("generated games are exactly the three Zig modules", () => {
+  assert.deepEqual(Object.keys(artifacts).sort(), ["lines", "takeaway", "volley"])
   for (const [name, game] of Object.entries(artifacts)) {
     assert.deepEqual(Object.keys(game), ["runtime"])
     assert.match(game.runtime, /^0x(?:[0-9a-f]{2})+$/)
@@ -24,7 +24,9 @@ test("generated games are exactly the two Zig modules", () => {
 
 for (const [name, moves, finalState] of [
   ["lines", [0, 3, 1, 4, 2], "0x010101020200000000"],
-  ["takeaway", [3, 3, 3, 3, 1], "0x0001"]
+  ["takeaway", [3, 3, 3, 3, 1], "0x0001"],
+  // Seat 0 takes the diagonal 0, 6, 12, 18. Each column names the row of the reply.
+  ["volley", [0, 1, 6, 7, 12, 13, 18], "0x0102000000000102000000000102000000000100000000000003"]
 ]) {
   test(name + " replays the Zig rules in a fresh instance per call", async () => {
     const game = artifacts[name]
@@ -52,7 +54,7 @@ for (const [name, moves, finalState] of [
 
 test("the rules reject malformed states, seats and moves", async () => {
   const refused = async effect => assert.equal((await run(Effect.flip(effect)))._tag, "InvalidGameCall")
-  const { lines, takeaway } = artifacts
+  const { lines, takeaway, volley } = artifacts
   assert.equal(await run(stateAfter(lines)), "0x000000000000000000")
   assert.equal(await run(stateAfter(takeaway)), "0x0d00")
   await refused(resultOf(lines, "0x00"))
@@ -67,6 +69,26 @@ test("the rules reject malformed states, seats and moves", async () => {
   await refused(stateAfter(takeaway, { state: "0x0d00", seat: 0, data: "0x04" }))
   await refused(stateAfter(takeaway, { state: "0x0d00", seat: 0, data: "0x00" }))
   await refused(stateAfter(takeaway, { state: "0x0201", seat: 1, data: "0x03" }))
+  const empty = "0x" + "00".repeat(25), after = cells => "0x" + Buffer.from(cells).toString("hex")
+  const opened = after([0, 0, 1, ...Array(22).fill(0), 2])
+  assert.equal(await run(stateAfter(volley)), empty + "05")
+  await refused(resultOf(volley, empty))
+  await refused(resultOf(volley, empty + "06"))
+  // A row can only be named by a stone.
+  await refused(resultOf(volley, empty + "00"))
+  await refused(stateAfter(volley, { state: empty + "05", seat: 0, data: "0x19" }))
+  await refused(stateAfter(volley, { state: empty + "05", seat: 1, data: "0x00" }))
+  // Column 3 names row 3, so the reply must be one of the cells 10 to 14.
+  assert.equal(await run(stateAfter(volley, { state: empty + "05", seat: 0, data: "0x02" })), opened)
+  await refused(stateAfter(volley, { state: opened, seat: 1, data: "0x09" }))
+  await refused(stateAfter(volley, { state: opened, seat: 1, data: "0x0f" }))
+  await run(stateAfter(volley, { state: opened, seat: 1, data: "0x0e" }))
+  // A full row cannot be named, so the choice is free. A full board belongs to the second player.
+  const blocked = after([1, 2, 0, 2, 1, ...Array(20).fill(0), 0])
+  assert.equal((await run(stateAfter(volley, { state: blocked, seat: 0, data: "0x02" }))).slice(-2), "02")
+  const closing = after([0, 1, 2, 1, 2, ...Array(20).fill(0), 0])
+  assert.equal((await run(stateAfter(volley, { state: closing, seat: 0, data: "0x00" }))).slice(-2), "05")
+  assert.equal(await run(resultOf(volley, after([1, 1, 2, 2, 1, 2, 2, 1, 1, 2, 1, 1, 2, 2, 1, 2, 2, 1, 1, 2, 1, 1, 2, 2, 1, 5]))), 2)
   assert.equal(await run(resultOf(lines, "0x010201010202020101")), 3)
   assert.equal(await run(resultOf(takeaway, "0x0000")), 2)
 })

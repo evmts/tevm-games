@@ -107,6 +107,11 @@ export function paymentQr(uri:string):string {
 }
 
 /** @throws {never} */
+/** An invitation to this arcade, for a phone held up to the screen. */
+export function qrForInvite(link:string):string {
+  if (!/^https?:\/\/[a-z0-9.:-]+\/[^\s]*#\/games\/t\/0x[0-9a-f]{32}$/i.test(link)) return ""
+  try { return paymentQr(link) } catch { return "" }
+}
 export function qrForPayment(uri:string):string {
   if (!/^ethereum:0x[0-9a-f]{40}@8453(?:\/transfer\?address=0x[0-9a-f]{40}&uint256=[0-9]{1,78})?$/i.test(uri)) return ""
   try { return paymentQr(uri) } catch { return "" }

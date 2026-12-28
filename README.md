@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/evmts/tevm-games/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/ci.yml) [![Verify](https://github.com/evmts/tevm-games/actions/workflows/verify.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/verify.yml) [![Fuzz](https://github.com/evmts/tevm-games/actions/workflows/fuzz.yml/badge.svg)](https://github.com/evmts/tevm-games/actions/workflows/fuzz.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Local-first browser and macOS arcade bringing 20 Base utilities, Zig/WASM games, raylib boards, and verifiable state channels on Base together. Look up a transaction, request USDC by QR, check a lending position, or play Lines and Takeaway.
+Local-first browser and macOS arcade bringing 20 Base utilities, Zig/WASM games, raylib boards, and verifiable state channels on Base together. Look up a transaction, request USDC by QR, check a lending position, or send a friend a link and play Volley, Lines or Takeaway for free.
 
-[Open the arcade](https://games.tevm.sh/) · [Catalog & verification](docs/arcade.md) · [Base utilities](docs/utilities.md) · [Command-K & agents](docs/command-k.md) · [Asset integrity](docs/integrity.md) · [Mac wallet](native/README.md)
+[Open the arcade](https://games.tevm.sh/) · [Play a friend](docs/free-tables.md) · [Catalog & verification](docs/arcade.md) · [Base utilities](docs/utilities.md) · [Command-K & agents](docs/command-k.md) · [Asset integrity](docs/integrity.md) · [Mac wallet](native/README.md)
 
 Games compile deterministic Zig rules to freestanding WebAssembly (`wasm32`) and render through a Zig/raylib board. The web client caches practice games and SHA-384-pinned assets for offline play. VibeLang and Effect power the UI shell, state-channel replay, and Base lobby integration.
 
@@ -30,9 +30,22 @@ bun run build
 bun start
 ```
 
-Open `http://127.0.0.1:4376`. Open a game for local practice, or choose **Create** to copy the MCP configuration into your agent. The local server and the MCP process share a SQLite catalogue. The web app caches its shell, interpreter, and renderer for offline use. Two people can play a practice game on one device. For a previously opened live match, the browser replays its saved signed moves offline; signing a new live move requires reconnecting. A move you signed before the connection dropped is saved and sent again when it returns.
+Open `http://127.0.0.1:4376`. Open a game for local practice, or choose **Create** to copy the MCP configuration into your agent. The local server and the MCP process share a SQLite catalogue. The web app caches its shell, interpreter, and renderer for offline use. Two people can play a practice game on one device. For a previously opened live match, the browser replays its saved signed moves offline; signing a new move in a paid match requires reconnecting. A [free table](docs/free-tables.md#dropped-connections) signs the move offline and sends it later. A move you signed before the connection dropped is saved and sent again when it returns.
 
 Open **Play → Find my tables** to recover the connected wallet’s seats from confirmed Base history, including after a reload or on a fresh device. Leaving a table keeps the seat. An unfilled table can be refunded by its player, and either player can refund a match after its settlement deadline. Refunds credit the wallet in the lobby contract; **Withdraw** transfers the credit in a separate wallet-approved transaction.
+
+## Play a friend
+
+1. [Run the arcade](#run-locally), open `http://127.0.0.1:4376/#/games`, find **Volley** and choose **Play a friend**. A link from your own machine only works on your own machine. To play across the internet, both of you need the same deployed arcade.
+2. Send the link. Your friend opens it and chooses **Take your seat**. Nobody needs an account, a wallet or a download.
+3. If a connection drops, keep playing. The signed move waits on the device and sends itself.
+4. After the match, choose **Save match file**. From this checkout, check it with Node alone:
+
+```sh
+node agent/replay.mjs volley-1a2b3c4d.json
+```
+
+The file holds the game's rules and every signed move. The command is [one script](agent/replay.mjs) that needs no arcade, server or npm package, so you can also send it with the file. [How free tables work](docs/free-tables.md)
 
 ## Create a game
 
@@ -64,7 +77,7 @@ bun run test                 # Node integration, WASM runtime & prover suites (n
 bun run test:sync            # Arcade Sync: unit, guide and simulated-network suites (Node only)
 bun run test:fuzz            # Playout, malformed-input and hostile-module fuzz (wasmi against V8 on generated modules)
 bun run test:differential    # Compiled Zig modules against the Lean 4 reference and wasmi (run verify:lean first)
-bun run test:zig             # Every state, seat and move of both games, natively with Zig safety checks on
+bun run test:zig             # Every state, seat and move of both games, natively with Zig safety checks on. Volley runs seeded states against a second model
 bun run verify:lean          # Lean 4.35.0 proofs, axiom audit and the reference oracle (lake build)
 bun run verify:smt           # Z3 proofs with source pins (python3 verify/smt/run_smt_suite.py)
 bun run verify:audit         # MEMORY.md zero-drift audit (python3 scripts/check-memory-audit.py)
@@ -88,19 +101,20 @@ bytes with the result of compiling the Zig sources.
 
 ### Verification, testing, safety audit & benchmarks
 
-Every number below was measured by `bash scripts/verify-all.sh` in a 4-vCPU Linux container (Zig 0.16.0, Lean 4.35.0, Z3 4.8.12, Forge 1.10.1, Node 24.22.2). [`verify/README.md`](verify/README.md) explains each suite and how to keep it current.
+Every number below was measured in 4-vCPU Linux containers, by `bash scripts/verify-all.sh` or by the same gate on its own (Zig 0.16.0, Lean 4.35.0, Z3 4.8.12, Forge 1.10.1, Node 24.22.2). [`verify/README.md`](verify/README.md) explains each suite and how to keep it current.
 
 | Gate | What it proves or checks | Measured result |
 | --- | --- | --- |
 | Lean 4 proofs ([`verify/lean`](verify/lean)) | Game ABI bounds, Takeaway and Lines rules, channel replay, lobby escrow | 90 explicit theorem declarations in 5 modules, 0 `sorry`, standard axioms only |
-| SMT proofs ([`verify/smt`](verify/smt)) | Integer casts, slice bounds, termination bounds, ledger conservation, deadline exclusivity | 30 of 30 theorems `unsat`, 26 vacuity checks `sat`, 30 source functions pinned |
+| SMT proofs ([`verify/smt`](verify/smt)) | Integer casts, slice bounds, termination bounds, ledger conservation, deadline exclusivity | 34 of 34 theorems `unsat`, 30 vacuity checks `sat`, 34 source functions pinned |
 | Fail-closed checks | A flipped pin, an edited source function, a false claim and contradictory hypotheses must fail | 7 of 7 (SMT), 10 of 10 (audit) |
-| Memory and boundary audit ([`MEMORY.md`](MEMORY.md)) | Every cast, write, foreign call, signature check and escrow movement has a row and an argument | 106 scopes in 22 files, 402 operations, 0 drift |
+| Memory and boundary audit ([`MEMORY.md`](MEMORY.md)) | Every cast, write, foreign call, signature check and escrow movement has a row and an argument | 112 scopes in 23 files, 422 operations, 0 drift |
 | Zig, Lean and wasmi differential ([`test/differential.mjs`](test/differential.mjs)) | The compiled modules, the Lean reference and the interpreter agree, reject codes included | 96,440 vectors, 0 mismatches, 57,609 also through wasmi |
 | Exhaustive Zig rules ([`test/zig`](test/zig)) | No overflow, bad cast or out-of-bounds index on any input the rules can tell apart | 125,698,048 calls; game trees of 1,705 (Takeaway) and 255,168 (Lines) playouts |
+| Volley against a bit-mask model ([`test/zig/volley_model.zig`](test/zig/volley_model.zig)) | 20,000 complete matches with every cell tried at every position, plus 2,000,000 damaged or arbitrary states | 13,559,156 step calls, 0 differences; matches of 7 to 25 moves |
 | Hostile modules ([`test/fuzz-hostile.mjs`](test/fuzz-hostile.mjs)) | Fuel, memory, table and stack limits end in a named reason; wasmi equals V8 on generated modules | 30 limit cases, fuel threshold at 249,997 loop iterations, 1,500 modules and 4,500 calls equal |
-| Playout fuzz ([`test/fuzz.mjs`](test/fuzz.mjs)) | Random playouts, malformed inputs and mutated modules never trap or corrupt the host | 600 playouts, 2,000 probes, 200 mutated modules |
-| Node suites (`bun run test`) | Integration, runtime, channel, journal replay and prover layout | 53 pass, 0 fail, 7 skipped (they need a live Base RPC) |
+| Playout fuzz ([`test/fuzz.mjs`](test/fuzz.mjs)) | Random playouts, malformed inputs and mutated modules never trap or corrupt the host | 900 playouts, 2,000 probes, 200 mutated modules |
+| Node suites (`bun run test`) | Integration, runtime, channel, journal replay and prover layout | 188 pass, 0 fail, 9 skipped (they need a live Base RPC) |
 | Foundry (`forge test --root contracts`) | Lobby, publication and verifier unit, fuzz and stateful invariant tests | 87 pass, 0 fail |
 | Runtime crate (`cargo test --manifest-path runtime/Cargo.toml`) | Game ABI checks, input limits and fuel in the wasmi crate itself | 5 pass, 0 fail |
 | Benchmark parity gate ([`bench/run.mjs`](bench/run.mjs)) | Every benchmarked call returns the same bytes on wasmi and V8 | 8,891 calls, 0 mismatches, tolerance 0 |

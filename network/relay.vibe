@@ -107,7 +107,7 @@ export effect function makeRelay(config: NetworkConfig, builtins?: Builtins) {
   }
 
   effect function route(request: RelayRequest) {
-    const target = /\/matches\/([0-9a-fx:]{1,80})(\/events)?$/.exec(request.path)
+    const target = /\/matches\/([0-9a-fx:]{1,80})(\/events)?(?:\?|$)/.exec(request.path)
     if (target === null) return try reply(404, { code: "not-found", message: "Unknown relay path." })
     const matchId = target[1] ?? ""
     if (target[2] === undefined && request.method === "GET") return try read(matchId)
