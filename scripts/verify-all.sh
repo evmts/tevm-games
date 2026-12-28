@@ -9,14 +9,18 @@
 set -u
 cd "$(dirname "$0")/.."
 logs="${VERIFY_LOG_DIR:-/tmp/tevm-games-verify}"
-mkdir -p "$logs"
 failed=0
-only=" $* "
+names=()
+commands=()
 
 gate() {
+  names+=("$1")
+  commands+=("$2")
+}
+
+run_gate() {
   local name="$1"
   shift
-  if [ "$only" != "  " ] && [ "${only#* "$name" }" = "$only" ]; then return; fi
   local start
   start=$(date +%s)
   if bash -c "$*" > "$logs/$name.log" 2>&1; then
@@ -52,4 +56,25 @@ gate bench "node bench/run.mjs"
 gate bench-gate "node bench/run.mjs --prove-gate"
 gate contracts "forge test --root contracts"
 
+# Reject typos before running even the valid subset of a requested campaign.
+for requested in "$@"; do
+  found=0
+  for name in "${names[@]}"; do
+    if [ "$requested" = "$name" ]; then found=1; break; fi
+  done
+  if [ "$found" -eq 0 ]; then
+    echo "Unknown verification gate: $requested" >&2
+    echo "Available: ${names[*]}" >&2
+    exit 2
+  fi
+done
+mkdir -p "$logs" || exit 1
+for index in "${!names[@]}"; do
+  selected=0
+  if [ "$#" -eq 0 ]; then selected=1; fi
+  for requested in "$@"; do
+    if [ "$requested" = "${names[$index]}" ]; then selected=1; break; fi
+  done
+  if [ "$selected" -eq 1 ]; then run_gate "${names[$index]}" "${commands[$index]}"; fi
+done
 exit "$failed"
