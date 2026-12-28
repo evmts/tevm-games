@@ -96,6 +96,12 @@ const aliases:Readonly<Record<string,string>>={
   home:"navigate.home","authored-move":"game.authored-move","authored-state":"game.authored-state"
 }
 export const resolveCommandName=(text:string)=>Object.hasOwn(aliases,text)?aliases[text]!:text
+/** A named choice matches its listed value in any letter case. Other values pass through unchanged. */
+function namedValue(f:FieldSpec|undefined,value:string):string {
+  if(f?.kind!=="choice" || f.options.some(option=>option.value===value)) return value
+  const wanted=value.trim().toLowerCase()
+  return f.options.find(option=>option.value.toLowerCase()===wanted)?.value ?? value
+}
 /** Quoting, positionals and key=value share the same registry validation as the forms. */
 export function parseSlash(text:string):{name:string;arguments:Record<string,string>} {
   if(text.length>3000) throw new Error("Command too long.")
@@ -114,7 +120,7 @@ export function parseSlash(text:string):{name:string;arguments:Record<string,str
     if(part[3]) {
       try { value=JSON.parse(part[3]) } catch { throw new Error("Check the command arguments and quotation marks.") }
     } else value=part[2]!
-    if(key){if(Object.hasOwn(args,key)) throw new Error("Duplicate field: "+key);args[key]=value}
+    if(key){if(Object.hasOwn(args,key)) throw new Error("Duplicate field: "+key);args[key]=namedValue(item.fields.find(f=>f.key===key),value)}
     else values.push(value)
     rest=rest.slice(part[0].length).trim()
   }
