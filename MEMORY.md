@@ -10,13 +10,13 @@ The linter recomputes every number in this table and fails when one differs.
 
 | Metric | Count |
 | --- | ---: |
-| Source files scanned | **21** |
-| Audited `(file, scope)` entries | **99** |
-| Operations tracked | **385** |
+| Source files scanned | **22** |
+| Audited `(file, scope)` entries | **106** |
+| Operations tracked | **402** |
 | Entries with `[FV]` | **32** |
 | Entries with `[FUZZ]` | **43** |
-| Entries with `[TEST]` | **97** |
-| Entries with `[ARG]` | **99** |
+| Entries with `[TEST]` | **104** |
+| Entries with `[ARG]` | **106** |
 
 Defects this audit found in shipped code: **0**. It found one test-harness race and one stale documented count, both fixed in the same change (see [Findings](#findings)).
 
@@ -212,6 +212,13 @@ The SP1 guest replays a signed match in the same wasmi crate. Its proofs here ar
 | `prover/host/src/main.rs` | `claim_of` | `heap:1` | [TEST] `prover/test/witness.test.mjs`, `test/proof/verify.mjs`; [ARG] | Refuses public values that are not exactly five ABI words before it borrows any field from them. |
 | `prover/host/src/main.rs` | `parse_args.set` | `heap:1` | [TEST] `test/proof/verify.mjs`; [ARG] | Builds one error string when two actions are given. Command-line tooling that runs on the operator's machine. |
 | `prover/host/src/main.rs` | `run` | `heap:5` | [TEST] `test/proof/verify.mjs`; [ARG] | Copies the public values out of the SP1 SDK three times and builds two error strings. It compares the proof's public values with its own execution before it writes a proof. |
+| `prover/host/src/tests.rs` | `claim_checks_length_and_padding` | `unwrap:1` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. The unwrap is on a claim the test has just built with valid length and padding. |
+| `prover/host/src/tests.rs` | `execute_keeps_an_existing_proof_consistent` | `unwrap:5` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Each unwrap is a file operation in a directory the test created, where failure is a test failure. |
+| `prover/host/src/tests.rs` | `new` | `unwrap:1` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Creates a directory named after the process. `create_dir` fails instead of reusing one that exists. |
+| `prover/host/src/tests.rs` | `parse` | `heap:1` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Copies a few literal arguments into the parser under test. |
+| `prover/host/src/tests.rs` | `publish_replaces_the_whole_set` | `unwrap:5` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Each unwrap is a file operation in a directory the test created, where failure is a test failure. |
+| `prover/host/src/tests.rs` | `read_only_output_is_rejected_before_proving` | `unwrap:2` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Changes permissions only on a directory the test created, and restores them before the assertion. |
+| `prover/host/src/tests.rs` | `writable_check_leaves_nothing_behind` | `unwrap:2` | [TEST] `prover/host/src/tests.rs`; [ARG] | Test code, not linked into the prover. Each unwrap is a file operation in a directory the test created, where failure is a test failure. |
 
 ### 6. Board renderer (`renderer/`)
 
