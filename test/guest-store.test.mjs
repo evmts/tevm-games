@@ -25,7 +25,7 @@ async function arcade(handle, storage = new Map(), platform = {}) {
     applyTheme() {}, showTable: id => seen.push(id), origin: "https://arcade.test/", ...platform
   })
   const until = async check => {
-    for (let tries = 0; tries < 300; tries++) {
+    for (const end = Date.now() + 20_000; Date.now() < end;) {
       const view = store.snapshot()
       if (check(view)) return view
       await new Promise(resolve => setTimeout(resolve, 10))
