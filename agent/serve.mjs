@@ -1,3 +1,4 @@
+import { INVITE_PATH, invitePage } from "../src/invite.ts"
 import { nativeReleaseResponse } from "../worker/native-release.ts"
 import { createServer } from "node:http"
 import { access, readFile } from "node:fs/promises"
@@ -53,6 +54,13 @@ const server = createServer(async (req,res) => {
     if (pathname === "/downloads/replay.mjs") {
       res.writeHead(200,{"content-type":"text/javascript","content-disposition":"attachment; filename=replay.mjs","x-content-type-options":"nosniff"})
       res.end(await readFile(new URL("replay.mjs",import.meta.url)))
+      return
+    }
+    const invited = INVITE_PATH.exec(pathname)
+    if (invited) {
+      const html = await readFile(new URL("index.html",files),"utf8")
+      res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-cache","x-content-type-options":"nosniff"})
+      res.end(invitePage(html,invited[1],"http://"+authority))
       return
     }
     if (pathname.startsWith("/api/")) {

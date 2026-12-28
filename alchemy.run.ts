@@ -14,7 +14,7 @@ export default Alchemy.Stack("tevm-games", { providers: Cloudflare.providers(), 
     // Publish the same precompiled ESM and WASM modules that pass the workerd suite.
     bundle: false,
     compatibility: { date: "2026-10-01" },
-    assets: { directory: "./dist", runWorkerFirst: ["/api/*","/downloads/*"] },
+    assets: { directory: "./dist", runWorkerFirst: ["/api/*","/downloads/*","/play/*"] },
     env: { NETWORK: network, MATCHES: Cloudflare.DurableObject("GameHub"), TABLES: Cloudflare.DurableObject("GuestTable"), CONVERSATIONS: Cloudflare.DurableObject("ArcadeConversations"),
       OPENINGS: Cloudflare.RateLimit("OPENINGS", { namespaceId: 8453001, simple: OPENINGS }) }
   })

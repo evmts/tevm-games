@@ -1,4 +1,17 @@
+import { INVITE_PATH, inviteLink } from "./invite.ts"
+import type { GameKind } from "./port.ts"
 import type { Platform } from "./state/store.ts"
+
+const web = typeof location !== "undefined" && location.protocol.startsWith("http")
+
+/**
+ * An invitation page keeps its path only while it shows its table. Without one, as when a chat
+ * drops the end of the link, it leads to the games.
+ */
+export function settleAddress() {
+  if (!INVITE_PATH.test(location.pathname) || location.hash.startsWith("#/games/t/")) return
+  history.replaceState(history.state, "", "/" + (location.hash || "#/games"))
+}
 
 declare const __ARCADE_REPLAY_SHA256__: string
 
@@ -26,17 +39,18 @@ export const browserPlatform: Platform = {
   copyText(text) {
     return navigator.clipboard.writeText(text)
   },
-  origin: typeof location === "undefined" ? "" : location.origin + location.pathname,
-  ...(typeof location !== "undefined" && location.protocol.startsWith("http")
+  origin: typeof location === "undefined" ? "" : web ? location.origin + "/" : location.origin + location.pathname,
+  ...(web
     ? {
+      tableLink: (game: GameKind, id: string) => inviteLink(location.origin, game, id),
       // One space and an asterisk: a page collapses the two spaces of the other checksum format.
       checkCommand: (file: string) => `curl -fsSO ${location.origin}/downloads/replay.mjs && ` +
         `echo '${__ARCADE_REPLAY_SHA256__} *replay.mjs' | shasum -a 256 -c - && node replay.mjs ${file}`
     }
     : {}),
-  showTable(id) {
-    const next = id === null ? "#/games/play" : "#/games/t/" + id
-    if (location.hash !== next) history.replaceState(history.state, "", next)
+  showTable(id, game) {
+    const next = id === null ? (web ? "/#/games/play" : "#/games/play") : web ? inviteLink(location.origin, game, id) : "#/games/t/" + id
+    if (new URL(next, location.href).href !== location.href) history.replaceState(history.state, "", next)
   },
   ...(typeof navigator !== "undefined" && typeof navigator.share === "function"
     ? { share: (url: string, text: string) => navigator.share({ url, text }) }

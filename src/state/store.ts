@@ -54,7 +54,9 @@ export interface Platform {
   /** The command that checks a saved match file, for a page that can name its own host. */
   checkCommand?(file: string): string
   /** Put the open free table in the address, so a reload or a bookmark returns to it. */
-  showTable?(id: string | null): void
+  showTable?(id: string | null, game: GameKind): void
+  /** The invitation to a free table, where the host has a page for it. */
+  tableLink?(game: GameKind, id: string): string
   /** The page address without its fragment. Invitations are built on it. */
   readonly origin?: string
   /** The system share sheet, where the device has one. */
@@ -677,7 +679,7 @@ export class ArcadeStore {
     this.table?.stop?.()
     if (this.table?.grant) this.platform.writeStorage(SEAT_KEY, null)
     if (this.table && isPractice(this.table) && !keepPractice) this.platform.writeStorage(PRACTICE_KEY, null)
-    if (this.table?.guest) this.platform.showTable?.(null)
+    if (this.table?.guest) this.platform.showTable?.(null, this.table.game)
     this.table = null
   }
 
@@ -900,7 +902,7 @@ export class ArcadeStore {
 
   private showGuest(grant: GuestGrant): void {
     const table = this.seatGuest(grant.game, "guest:" + grant.id, grant.seat !== null ? "player" : grant.open ? "visitor" : "watcher", grant.seat)
-    this.platform.showTable?.(grant.id)
+    this.platform.showTable?.(grant.id, grant.game)
     this.follow(table, "guest:" + grant.id, this.guests())
   }
 
@@ -963,8 +965,10 @@ export class ArcadeStore {
   }
 
   private inviteLink(): string | null {
-    const guest = this.table?.guest
-    return guest && guest.role !== "record" ? `${this.platform.origin ?? ""}#/games/t/${guest.matchId.slice(6)}` : null
+    const table = this.table, guest = table?.guest
+    if (!table || !guest || guest.role === "record") return null
+    const id = guest.matchId.slice(6)
+    return this.platform.tableLink?.(table.game, id) ?? `${this.platform.origin ?? ""}#/games/t/${id}`
   }
 
   private recordOf(table: Table): MatchRecord | null {

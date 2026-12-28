@@ -20,6 +20,7 @@ const node = ["--import=vibelang/register"]
 /**
  * `serve` names what answers the suite: `local` is `bun start`, `hosted` is the production Worker
  * bundle in workerd, and `own` means the suite starts what it needs. `network` reads public Base.
+ * `alone` measures time, so nothing runs beside it.
  */
 const suites = {
   arcade: { serve: "local" },
@@ -33,7 +34,7 @@ const suites = {
   // The paid journeys need the contracts and matches that this Node test deploys on Anvil.
   "paid-seats": { serve: "own", file: "test/multiplayer.test.mjs", flags: ["--test"], env: { ARCADE_BROWSER_SEATS: "1" } },
   preview: { serve: "hosted" },
-  "sync-lab": { serve: "own" },
+  "sync-lab": { serve: "own", alone: true },
   "utility-journeys": { serve: "local", network: true },
   view: { serve: "own" }
 }
@@ -99,10 +100,10 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/ja
 
 /** `dist/` in front of the Worker, routed as Cloudflare routes `runWorkerFirst` in alchemy.run.ts. */
 async function hosted(owner) {
-  const worker = await startWorker(owner, null)
+  let worker
   const server = createServer(async (incoming, outgoing) => {
     const { pathname } = new URL(incoming.url, "http://arcade.test")
-    if (/^\/(?:api|downloads)\//.test(pathname)) {
+    if (/^\/(?:api|downloads|play)\//.test(pathname)) {
       const upstream = forward({ host: worker.hostname, port: worker.port, path: incoming.url, method: incoming.method, headers: incoming.headers },
         reply => { outgoing.writeHead(reply.statusCode, reply.headers); reply.pipe(outgoing) })
       upstream.on("error", () => outgoing.destroy())
@@ -117,6 +118,8 @@ async function hosted(owner) {
     } catch { outgoing.writeHead(404).end() }
   }).listen(0, "127.0.0.1")
   await once(server, "listening")
+  // The Worker reads the page of an invitation back from the static files.
+  worker = await startWorker(owner, null, undefined, `127.0.0.1:${server.address().port}`)
   owner.after(() => { server.closeAllConnections(); server.close() })
   return `http://127.0.0.1:${server.address().port}/`
 }
@@ -152,12 +155,13 @@ async function run(name) {
 }
 
 // Two suites at a time keep each page's timers honest on a small machine.
-const queue = [...chosen]
+const queue = chosen.filter(name => !suites[name].alone)
 const results = []
 const lanes = Math.max(1, Math.min(2, Math.floor(availableParallelism() / 2)))
 await Promise.all(Array.from({ length: lanes }, async () => {
   for (let name = queue.shift(); name !== undefined; name = queue.shift()) results.push(await run(name))
 }))
+for (const name of chosen) if (suites[name].alone) results.push(await run(name))
 const failed = results.filter(passed => !passed).length
 console.log(failed === 0 ? `${results.length} browser suites passed.` : `${failed} of ${results.length} browser suites failed.`)
 process.exit(failed === 0 ? 0 : 1)

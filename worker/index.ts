@@ -1,6 +1,8 @@
 import companion from "../agent/companion.mjs?raw"
 import replay from "../agent/replay.mjs?raw"
-import { conversationPath, routeConversation } from "./conversation-http.ts"
+import { INVITE_PATH, invitePage } from "../src/invite.ts"
+import type { GameKind } from "../src/port.ts"
+import { conversationPath, publicOrigin, routeConversation } from "./conversation-http.ts"
 export { ArcadeConversations } from "./conversation-store.ts"
 export { GuestTable } from "./guest-table.ts"
 import { refuseOpening } from "./openings.ts"
@@ -43,6 +45,15 @@ export default {
     if (path === "/downloads/replay.mjs" && ["GET", "HEAD"].includes(request.method)) return new Response(request.method === "HEAD" ? null : replay, {
       headers: { "content-type": "text/javascript; charset=utf-8", "content-disposition": "attachment; filename=replay.mjs", "cache-control": "no-cache", "x-content-type-options": "nosniff" }
     })
+    const invited = INVITE_PATH.exec(path)
+    if (invited && ["GET", "HEAD"].includes(request.method)) {
+      const page = await env.ASSETS.fetch(new Request(new URL("/", request.url)))
+      if (!page.ok) return page
+      const html = invitePage(await page.text(), invited[1] as GameKind, publicOrigin(new URL(request.url).origin))
+      return new Response(request.method === "HEAD" ? null : html, {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }
+      })
+    }
     if (conversationPath(path)) return routeConversation(request, env.CONVERSATIONS)
     const release = nativeReleaseResponse(path,request.method)
     if (release) return release

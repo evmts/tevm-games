@@ -54,7 +54,7 @@ The build fails when `index.html` loads an external or unknown script or stylesh
 
 ## Trust boundaries
 
-**Web.** The trust root is the HTTPS response for `index.html`, and for `sw.js` once a worker is installed. Subresource integrity cannot cover those two files. An attacker who controls the origin or its TLS can replace them. Everything they load is pinned. `crypto.subtle` exists only on secure origins, so the arcade loads no WASM over plain HTTP on a non-loopback host.
+**Web.** The trust root is the HTTPS response for `index.html`, and for `sw.js` once a worker is installed. `/play/<game>` is the same page with another title and link preview, written by the server for each request. Its scripts and pins are identical, and an installed worker answers it with the pinned `index.html`. Subresource integrity cannot cover those two files. An attacker who controls the origin or its TLS can replace them. Everything they load is pinned. `crypto.subtle` exists only on secure origins, so the arcade loads no WASM over plain HTTP on a non-loopback host.
 
 **Native.** A native bundle has no HTTPS bootstrap. Its trust root is the signature on the bundle, checked by the platform before any file runs. Signing is separate work and uses separate key material. `pinsOf(dist)` in `scripts/integrity.mjs` returns the pin of every emitted file for a bundle manifest to sign. The web build must not depend on a signing key, and a native bundle must not depend on the HTTPS bootstrap.
 

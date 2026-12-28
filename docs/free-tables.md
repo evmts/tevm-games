@@ -6,7 +6,7 @@ A free table is a match between two people who share a link. It needs no account
   you                         table host                     friend
    | PUT  /api/tables/<id>        |                             |
    |----------------------------->|                             |
-   |            the link #/games/t/<id>, sent by you            |
+   |              /play/volley#/games/t/<id>, sent by you       |
    |- - - - - - - - - - - - - - - - - - - - - - - - - - - - - ->|
    |                              |   POST /api/tables/<id>/join |
    |                              |<----------------------------|
@@ -30,6 +30,7 @@ The first player has a forced win under perfect play, found by an exhaustive sea
 
 Choose **Play a friend** on a game, or type `/invite volley` in Command-K. Send the link or let them scan the code.
 
+- A chat shows "Play Volley with me" and a picture of the board. `/play/<game>` is the arcade's page with that title and preview ([`src/invite.ts`](../src/invite.ts)). The table ID is after the `#`, which browsers and chat previews do not send to a server.
 - The first person to choose **Take your seat** plays. Everybody else with the link watches.
 - Your seat belongs to the browser that opened the table. Clearing its site data gives up the seat, and there is no recovery.
 - A table closes seven days after its last move. A saved match file and a replay link keep working.

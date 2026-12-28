@@ -41,7 +41,10 @@ try {
   const card = host.page.locator(".game", { has: host.page.getByRole("heading", { name: "Volley" }) })
   await card.getByRole("button", { name: "Play a friend" }).click()
   const link = await host.page.locator("[data-invite=link]").innerText()
-  assert.match(link, /#\/games\/t\/0x[0-9a-f]{32}$/)
+  assert.match(link, /\/play\/volley#\/games\/t\/0x[0-9a-f]{32}$/)
+  const preview = await (await fetch(link)).text()
+  assert.match(preview, /<meta property="og:title" content="Play Volley with me">/)
+  assert.equal((await fetch(preview.match(/property="og:image" content="([^"]+)"/)[1])).headers.get("content-type"), "image/png")
   assert.equal(host.page.url(), link)
   await host.page.getByAltText("Scan to join this table").waitFor()
   await save(host.page, "invite")
@@ -60,9 +63,16 @@ try {
 
   // A third person watches the same link.
   const watcher = await person({ viewport: { width: 1000, height: 800 } })
-  await watcher.page.goto(link)
+  // Links sent before invitations had their own page still work, and end at the same address.
+  await watcher.page.goto(link.replace("/play/volley#", "/#"))
   await watcher.page.getByText("Watching", { exact: true }).waitFor()
   assert.equal(await watcher.page.locator("[data-move]").count(), 0)
+  assert.equal(watcher.page.url(), link)
+  // A chat that drops the end of the link leaves a way to play.
+  const lost = await person({})
+  await lost.page.goto(url + "/play/volley")
+  await lost.page.getByRole("heading", { name: "Volley" }).waitFor()
+  assert.equal(lost.page.url(), url + "/#/games")
 
   const move = async (person, cell) => {
     await person.page.locator(`[data-move="${cell}"]`).click()
@@ -163,6 +173,9 @@ try {
   await guest.page.getByText("Your move.", { exact: true }).waitFor()
   await move(guest, 12)
   await reach(host, 1)
+  // Another page of the arcade does not keep the address of an invitation.
+  await watcher.page.evaluate(() => { location.hash = "#/games/create" })
+  await watcher.page.waitForURL(url + "/#/games/create")
   // Leaving keeps the seat, and the table is one press away.
   await host.button("Leave table").click()
   await host.page.getByText("1 move played").waitFor()
