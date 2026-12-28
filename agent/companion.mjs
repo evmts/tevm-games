@@ -214,8 +214,9 @@ async function listen(cfg){
      const renew=setInterval(()=>{void call(cfg,"conversation_renew",{turnId:turn.id,lease}).catch(()=>abort.abort())},45000)
      let saved
      try{
-       try{saved=JSON.parse(await readFile(receipt,"utf8"))}catch{}
-       if(saved?.id!==turn.id){
+       // A reply to another turn must not count as an answer to this one.
+       try{const held=JSON.parse(await readFile(receipt,"utf8"));if(held.id===turn.id)saved=held}catch{}
+       if(!saved){
          const history=await call(cfg,"conversation_read",{},abort.signal)
          const response=await answer(cfg,turn,history.turns??[],abort.signal)
          saved={id:turn.id,lease,...response}

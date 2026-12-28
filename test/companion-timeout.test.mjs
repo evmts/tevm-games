@@ -15,8 +15,11 @@ const fast = "data:text/javascript," + encodeURIComponent(`
   globalThis.setTimeout = (run, ms, ...rest) => later(run, ms === 240000 ? 700 : ms, ...rest)
   globalThis.setInterval = (run, ms, ...rest) => every(run, ms === 45000 ? 100 : ms, ...rest)`)
 
-/** One conversation with one question, held by the real connector. `renew` answers each lease renewal. */
-async function converse(t, renew) {
+/**
+ * One conversation with one question, held by the real connector. `renew` answers each lease renewal.
+ * `leftover` is a saved reply that an earlier run of the connector could not send.
+ */
+async function converse(t, renew, leftover) {
   const directory = await mkdtemp(join(tmpdir(), "arcade-companion-"))
   // The agent logs its start and then never answers.
   const agent = join(directory, "agent.mjs"), log = join(directory, "starts")
@@ -48,6 +51,7 @@ async function converse(t, renew) {
   await writeFile(join(directory, "chat.json"), JSON.stringify({
     id: "chat", agent: "acp", binary: process.execPath, argv: [agent], agentToken: "fixture", mcpUrl
   }))
+  if (leftover) await writeFile(join(directory, "chat.json.reply"), JSON.stringify(leftover))
   const child = spawn(process.execPath, ["--import", fast, companion, "listen", "chat", "--store", directory], { stdio: ["ignore", "ignore", "pipe"] })
   let output = ""
   child.stderr.setEncoding("utf8").on("data", chunk => { output += chunk })
@@ -85,4 +89,10 @@ test("a turn whose lease was cancelled or lost still sends nothing", { timeout: 
   const chat = await converse(t, () => { throw new Error("Turn lease expired") })
   await chat.nextPoll()
   assert.deepEqual(chat.responses, [])
+})
+
+test("a reply left from an older turn does not suppress the timeout answer", { timeout: 60000 }, async t => {
+  const chat = await converse(t, () => ({ expiresAt: 0 }), { id: "turn-0", text: "An older reply", actions: [] })
+  await chat.nextPoll()
+  assert.deepEqual(chat.responses.map(({ turnId, text }) => [turnId, text]), [["turn-1", "Your agent did not answer within 4 minutes."]])
 })
