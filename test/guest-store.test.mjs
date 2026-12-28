@@ -7,7 +7,7 @@ import { device, engine } from "./support/guests.mjs"
 
 const SYNC = { lobbyId: "", action: "", game: "volley", route: "games", move: 0, theme: "system" }
 
-async function arcade(handle, storage = new Map()) {
+async function arcade(handle, storage = new Map(), platform = {}) {
   const player = device(handle)
   const seen = []
   const store = new ArcadeStore({
@@ -22,7 +22,7 @@ async function arcade(handle, storage = new Map()) {
   }, {
     readStorage: key => storage.get(key) ?? null,
     writeStorage: (key, value) => { value === null ? storage.delete(key) : storage.set(key, value) },
-    applyTheme() {}, showTable: id => seen.push(id), origin: "https://arcade.test/"
+    applyTheme() {}, showTable: id => seen.push(id), origin: "https://arcade.test/", ...platform
   })
   const until = async check => {
     for (let tries = 0; tries < 300; tries++) {
@@ -97,4 +97,40 @@ test("a watcher has no moves to press and a damaged record says so", async t => 
   assert.equal((await eve.until(view => view.table?.guest?.role === "record")).table.shown, 0)
   eve.send({ kind: "open-record", lobbyId: code.slice(0, -3) + "AAA" })
   assert.match((await eve.until(view => view.notice !== null)).notice, /does not replay/)
+})
+
+test("the player who waits can send a reminder, by the share sheet or the clipboard", async t => {
+  const tables = await openGuestTables(null)
+  t.after(() => tables.close())
+  const sent = [], copied = []
+  const ana = await arcade(tables.handle, new Map(), { share: async (link, text) => { sent.push([link, text]); throw new Error("closed") } })
+  const ben = await arcade(tables.handle, new Map(), { copyText: async text => { copied.push(text) } })
+  t.after(() => { for (const one of [ana, ben]) one.send({ kind: "leave-table" }) })
+  const remind = view => view.table?.guest?.remind
+  ana.send({ kind: "open-guest", game: "volley", move: 0 })
+  const link = (await ana.until(view => view.table?.phase === "waiting")).table.guest.link
+  assert.equal(remind(ana.store.snapshot()), "none", "nobody is there to remind")
+  ben.send({ kind: "visit-guest", lobbyId: link.split("/").at(-1) })
+  await ben.until(view => view.table?.guest?.role === "visitor")
+  ben.send({ kind: "join-guest" })
+  await ben.until(view => remind(view) === "offer")
+  await ana.until(view => view.table?.options.length === 25)
+  assert.equal(remind(ana.store.snapshot()), "none", "it is her own move")
+  ana.send({ kind: "remind-opponent" })
+  assert.deepEqual(sent, [])
+
+  ben.send({ kind: "remind-opponent" })
+  await ben.until(view => remind(view) === "copied")
+  assert.deepEqual(copied, ["Your move in Volley. " + link])
+  ana.send({ kind: "play-move", move: 2 })
+  await ana.until(view => remind(view) === "offer")
+  // Looking back at an earlier position does not change whose move it is.
+  ana.send({ kind: "show-move", move: 0 })
+  assert.equal(remind(await ana.until(view => view.table.shown === 0)), "offer")
+  ana.send({ kind: "remind-opponent" })
+  assert.deepEqual(sent, [[link, "Your move in Volley."]])
+  // The next wait is a new one.
+  await ben.until(view => view.table?.options.length > 0)
+  ben.send({ kind: "play-move", move: ben.store.snapshot().table.options[0] })
+  await ben.until(view => remind(view) === "offer")
 })

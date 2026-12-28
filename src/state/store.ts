@@ -118,6 +118,8 @@ interface Guest {
   readonly matchId: string
   readonly seat: Seat | null
   copied: boolean
+  /** The number of moves played when the reminder was copied. */
+  remindedAt: number | null
   recordCopied: boolean
   /** The rematch the opponent opened. */
   next: Hex | null
@@ -409,6 +411,9 @@ export class ArcadeStore {
         break
       case "share-invite":
         void this.shareInvite()
+        break
+      case "remind-opponent":
+        void this.remindOpponent()
         break
       case "rematch":
         void this.rematch()
@@ -888,7 +893,7 @@ export class ArcadeStore {
 
   private seatGuest(game: GameKind, matchId: string, role: GuestView["role"], seat: Seat | null): Table {
     const table = this.newTable(game, null, true)
-    table.guest = { role, matchId, seat, copied: false, recordCopied: false, next: null, opening: undefined, joining: false }
+    table.guest = { role, matchId, seat, copied: false, remindedAt: null, recordCopied: false, next: null, opening: undefined, joining: false }
     this.route = "play"
     return table
   }
@@ -995,6 +1000,28 @@ export class ArcadeStore {
     await this.platform.share(link, `Play ${GAME_COPY[this.table.game].name} with me. No account needed.`).catch(() => {})
   }
 
+  private awaitsOpponent(table: Table): boolean {
+    const live = table.head === null ? null : decode(table.game, table.head)
+    return table.guest?.role === "player" && table.phase === "playing" && table.pending === null &&
+      live !== null && live.turn !== table.guest.seat
+  }
+
+  /** The two players already share a chat. A message there reaches a phone that closed this page. */
+  private async remindOpponent(): Promise<void> {
+    const table = this.table, link = this.inviteLink()
+    if (!table?.guest || link === null || !this.awaitsOpponent(table)) return
+    const text = `Your move in ${GAME_COPY[table.game].name}.`
+    if (this.platform.share) return void await this.platform.share(link, text).catch(() => {})
+    const move = table.events.length
+    try {
+      await this.platform.copyText(`${text} ${link}`)
+      table.guest.remindedAt = move
+    } catch {
+      this.notice = "Copy failed. Copy this page’s address and send it to your friend."
+    }
+    this.commit()
+  }
+
   private saveRecord(): void {
     const table = this.table
     const record = table && this.recordOf(table)
@@ -1096,6 +1123,7 @@ export class ArcadeStore {
       link: this.inviteLink() ?? "",
       copied: guest.copied,
       canShare: this.platform.share !== undefined,
+      remind: !this.awaitsOpponent(table) ? "none" : guest.remindedAt === table.events.length ? "copied" : "offer",
       rematch: guest.role !== "player" || !finished ? "none" : guest.next === null ? "offer" : "ready",
       record: this.recordLink(),
       check: this.platform.checkCommand?.(`${table.game}-${guest.matchId.slice(8, 16)}.json`) ?? null,

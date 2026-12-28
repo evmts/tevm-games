@@ -73,6 +73,13 @@ try {
   // Column 3 sends the guest to row 3: exactly five squares, all in that row.
   assert.deepEqual(await guest.page.locator("[data-move]").evaluateAll(all => all.map(one => one.dataset.move)), ["10", "11", "12", "13", "14"])
   await save(guest.page, "turn")
+  // The host waits, and puts a reminder where the invitation went.
+  assert.equal(await guest.page.locator("[data-remind]").count(), 0)
+  await host.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: url })
+  await host.button("Send a reminder").click()
+  await host.page.locator("[data-remind=copied]").waitFor()
+  assert.equal(await host.page.evaluate(() => navigator.clipboard.readText()), "Your move in Volley. " + link)
+  await save(host.page, "reminder")
 
   // The guest loses the network, plays anyway, closes the page, and comes back online.
   await guest.context.setOffline(true)
@@ -146,6 +153,11 @@ try {
   await host.button("Rematch").click()
   await host.page.getByText("Free table, you move second").waitFor()
   await guest.page.getByText("Your opponent wants to play again.").waitFor()
+  // The address of the rematch, opened from a message, is the guest's seat too.
+  const second = await guest.context.newPage()
+  await second.goto(host.page.url())
+  await second.getByText("Free table, you move first").waitFor()
+  await second.close()
   await guest.button("Join the rematch").click()
   await guest.page.getByText("Free table, you move first").waitFor()
   await guest.page.getByText("Your move.", { exact: true }).waitFor()

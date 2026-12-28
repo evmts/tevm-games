@@ -34,6 +34,7 @@ Choose **Play a friend** on a game, or type `/invite volley` in Command-K. Send 
 - Your seat belongs to the browser that opened the table. Clearing its site data gives up the seat, and there is no recovery.
 - A table closes seven days after its last move. A saved match file and a replay link keep working.
 - While you wait, the page title says when it is your move. There are no push notifications.
+- **Send a reminder** appears while your friend is to move. It opens the share sheet, or copies a message, with the link to the table. Send it where you sent the invitation. The link opens their seat on the device they played on, in a rematch too.
 
 ## Dropped connections
 

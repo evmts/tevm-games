@@ -249,6 +249,15 @@ export function guestTables(host: GuestHost): GuestsPort {
       const reading = await call("GET", `/tables/${id}`) as GuestReading
       // A request for this seat may never have arrived. Then the seat is free, or somebody else has it.
       if (saved && reading.table.seats[saved.seat] !== await host.run(guestAddress(toBytes(saved.key)))) forget(id)
+      // A rematch names the keys of the match before it. Its link may be opened before its button is pressed.
+      if (!load(id)) {
+        for (const row of index().map(load)) {
+          const mine = row?.reading?.table.seats[row.seat]
+          if (!row || !mine || !reading.table.seats.includes(mine)) continue
+          save({ id, game: row.game, seat: reading.table.seats[0] === mine ? 0 : 1, key: row.key, outbox: null, reading: null })
+          break
+        }
+      }
       const seat = load(id)?.seat ?? null
       const { game } = await ingest(reading)
       return grantOf(id, game, seat, reading.table.seats.includes(null) && seat === null)
