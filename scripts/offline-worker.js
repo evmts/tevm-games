@@ -84,7 +84,9 @@ self.addEventListener("activate", event => event.waitUntil((async () => {
 self.addEventListener("fetch", event => {
   const url = new URL(event.request.url)
   if (event.request.method !== "GET" || url.origin !== self.location.origin) return
-  const key = url.pathname === "/index.html" ? "/" : url.pathname
+  // An invitation page is index.html with another preview (src/invite.ts). Here it is the pinned page.
+  const page = url.pathname === "/index.html" || /^\/play\/(?:lines|takeaway|volley)$/.test(url.pathname)
+  const key = page ? "/" : url.pathname
   if (!Object.hasOwn(pins, key) || (url.search && key !== "/")) return
   event.respondWith(serve(key))
 })

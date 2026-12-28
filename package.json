@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vibelang -p tsconfig.json && vite build && vite build --config worker.vite.config.ts && node --experimental-vm-modules bench/frontend.mjs",
     "test": "node --import=vibelang/register --test --test-concurrency=1 test/*.test.mjs runtime/test.mjs prover/test/*.mjs",
+    "test:browser": "node --import=vibelang/register test/browser/run.mjs",
     "test:sync": "node --test test/sync.test.mjs test/sync-docs.test.mjs test/sync-simulation.test.mjs",
     "test:fuzz": "node --import=vibelang/register --test test/fuzz.mjs test/fuzz-hostile.mjs",
     "test:differential": "node --test test/differential.mjs",

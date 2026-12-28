@@ -41,7 +41,10 @@ try {
   const card = host.page.locator(".game", { has: host.page.getByRole("heading", { name: "Volley" }) })
   await card.getByRole("button", { name: "Play a friend" }).click()
   const link = await host.page.locator("[data-invite=link]").innerText()
-  assert.match(link, /#\/games\/t\/0x[0-9a-f]{32}$/)
+  assert.match(link, /\/play\/volley#\/games\/t\/0x[0-9a-f]{32}$/)
+  const preview = await (await fetch(link)).text()
+  assert.match(preview, /<meta property="og:title" content="Play Volley with me">/)
+  assert.equal((await fetch(preview.match(/property="og:image" content="([^"]+)"/)[1])).headers.get("content-type"), "image/png")
   assert.equal(host.page.url(), link)
   await host.page.getByAltText("Scan to join this table").waitFor()
   await save(host.page, "invite")
@@ -60,9 +63,16 @@ try {
 
   // A third person watches the same link.
   const watcher = await person({ viewport: { width: 1000, height: 800 } })
-  await watcher.page.goto(link)
+  // Links sent before invitations had their own page still work, and end at the same address.
+  await watcher.page.goto(link.replace("/play/volley#", "/#"))
   await watcher.page.getByText("Watching", { exact: true }).waitFor()
   assert.equal(await watcher.page.locator("[data-move]").count(), 0)
+  assert.equal(watcher.page.url(), link)
+  // A chat that drops the end of the link leaves a way to play.
+  const lost = await person({})
+  await lost.page.goto(url + "/play/volley")
+  await lost.page.getByRole("heading", { name: "Volley" }).waitFor()
+  assert.equal(lost.page.url(), url + "/#/games")
 
   const move = async (person, cell) => {
     await person.page.locator(`[data-move="${cell}"]`).click()
@@ -73,6 +83,13 @@ try {
   // Column 3 sends the guest to row 3: exactly five squares, all in that row.
   assert.deepEqual(await guest.page.locator("[data-move]").evaluateAll(all => all.map(one => one.dataset.move)), ["10", "11", "12", "13", "14"])
   await save(guest.page, "turn")
+  // The host waits, and puts a reminder where the invitation went.
+  assert.equal(await guest.page.locator("[data-remind]").count(), 0)
+  await host.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: url })
+  await host.button("Send a reminder").click()
+  await host.page.locator("[data-remind=copied]").waitFor()
+  assert.equal(await host.page.evaluate(() => navigator.clipboard.readText()), "Your move in Volley. " + link)
+  await save(host.page, "reminder")
 
   // The guest loses the network, plays anyway, closes the page, and comes back online.
   await guest.context.setOffline(true)
@@ -114,9 +131,13 @@ try {
   const [download] = await Promise.all([host.page.waitForEvent("download"), host.button("Save match file").click()])
   const file = join(directory, download.suggestedFilename())
   await download.saveAs(file)
-  const script = join(directory, "replay.mjs")
-  execFileSync("curl", ["-fsS", "-o", script, url + "/downloads/replay.mjs"])
-  assert.match(execFileSync(process.execPath, [script, file], { encoding: "utf8" }), new RegExp(`wins\\. ${count} signed moves`))
+  // They paste the line the page prints. It names this file and this host, and pins the script.
+  const command = await host.page.locator("[data-check=command]").innerText()
+  assert.ok(command.includes(url + "/downloads/replay.mjs") && command.endsWith(" " + download.suggestedFilename()), command)
+  const paste = line => execFileSync("sh", ["-c", line], { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  assert.match(paste(command), new RegExp(`wins\\. ${count} signed moves`))
+  // A host that swaps the script is caught before the script runs.
+  assert.throws(() => paste(command.replace(/echo '[0-9a-f]{4}/, "echo '0000")), error => !/signed moves/.test(error.stdout))
 
   // The replay link carries the match itself. It opens on a device that never saw the table.
   const { encodeRecord, parseRecordFile } = await import("../../src/record.ts")
@@ -142,11 +163,19 @@ try {
   await host.button("Rematch").click()
   await host.page.getByText("Free table, you move second").waitFor()
   await guest.page.getByText("Your opponent wants to play again.").waitFor()
+  // The address of the rematch, opened from a message, is the guest's seat too.
+  const second = await guest.context.newPage()
+  await second.goto(host.page.url())
+  await second.getByText("Free table, you move first").waitFor()
+  await second.close()
   await guest.button("Join the rematch").click()
   await guest.page.getByText("Free table, you move first").waitFor()
   await guest.page.getByText("Your move.", { exact: true }).waitFor()
   await move(guest, 12)
   await reach(host, 1)
+  // Another page of the arcade does not keep the address of an invitation.
+  await watcher.page.evaluate(() => { location.hash = "#/games/create" })
+  await watcher.page.waitForURL(url + "/#/games/create")
   // Leaving keeps the seat, and the table is one press away.
   await host.button("Leave table").click()
   await host.page.getByText("1 move played").waitFor()

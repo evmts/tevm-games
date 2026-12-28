@@ -99,7 +99,7 @@ function pairing(id:string):{attachRef:string;expiresAt:number}|null{
 }
 function connectionCommand(reference:string){
   // The downloadable file is ordinary Node.js; it prompts for the locally installed agent.
-  return "curl -fsSLo base-arcade-agent.mjs https://games.tevm.sh/downloads/base-arcade-agent.mjs && echo '"+__ARCADE_COMPANION_SHA256__+"  base-arcade-agent.mjs' | shasum -a 256 -c - && node base-arcade-agent.mjs pair "+reference
+  return "curl -fsSLo base-arcade-agent.mjs https://games.tevm.sh/downloads/base-arcade-agent.mjs && echo '"+__ARCADE_COMPANION_SHA256__+" *base-arcade-agent.mjs' | shasum -a 256 -c - && node base-arcade-agent.mjs pair "+reference
 }
 async function register(auth:Identity){
   if(!auth.unregistered)return

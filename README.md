@@ -82,12 +82,23 @@ bun run verify:lean          # Lean 4.35.0 proofs, axiom audit and the reference
 bun run verify:smt           # Z3 proofs with source pins (python3 verify/smt/run_smt_suite.py)
 bun run verify:audit         # MEMORY.md zero-drift audit (python3 scripts/check-memory-audit.py)
 bun run bench                # Tick, playout and replay benchmarks with a 0-tolerance parity gate (add -- --smoke for CI mode)
+bun run test:browser         # Chromium journeys against the build (needs Playwright, see below)
 bun run test:contracts       # Foundry Solidity unit & stateful invariant suite (forge test --root contracts)
 bun run test:proof           # Settle committed signed match with a real SP1 Groth16 proof on a local EVM
 bash scripts/verify-all.sh   # One PASS or FAIL line per gate. Run test:proof separately.
 ```
 
-Browser tests use an externally installed Playwright via `PLAYWRIGHT_MODULE`. Set `ARCADE_BROWSER_SEATS=1` when running the multiplayer test to exercise paid seat recovery and wallet actions in Chromium against local Anvil.
+Browser tests use a Playwright installed outside this repository. `test/browser/run.mjs` starts the server each suite needs, prints one PASS or FAIL line per suite, and exits with 1 when one fails.
+
+```sh
+export PLAYWRIGHT_MODULE=/path/to/node_modules/playwright/index.mjs
+bun run build
+bun run test:browser                 # every suite that needs no outside network
+bun run test:browser guest commands  # named suites
+bun run test:browser --network       # also the suites that read public Base
+```
+
+`commands` needs `cast`, `offline` needs Zig 0.16.0, and `paid-seats` needs `solc` and Foundry. `paid-seats` runs paid seat recovery and wallet actions against contracts on a local Anvil.
 
 For a smaller run, pass gate names to `bash scripts/verify-all.sh`.
 An unknown name exits with status 2 before any gate runs.

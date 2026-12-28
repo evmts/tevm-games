@@ -30,7 +30,7 @@ export const IntentSchema = Schema.Struct({
     "load-endpoint",
     "copy-endpoint",
     "dismiss-notice",
-    "open-guest", "visit-guest", "join-guest", "copy-invite", "share-invite", "rematch",
+    "open-guest", "visit-guest", "join-guest", "copy-invite", "share-invite", "remind-opponent", "rematch",
     "show-move", "open-record", "save-record", "copy-record"
   ]),
   route: Schema.NullOr(Route),
@@ -84,8 +84,10 @@ const TableSchema = Schema.Struct({
     link: Schema.String,
     copied: Schema.Boolean,
     canShare: Schema.Boolean,
+    remind: Schema.Literals(["none", "offer", "copied"]),
     rematch: Schema.Literals(["none", "offer", "ready"]),
     record: Schema.NullOr(Schema.String),
+    check: Schema.NullOr(Schema.String),
     recordCopied: Schema.Boolean
   })),
   shown: Schema.NullOr(Schema.Number)

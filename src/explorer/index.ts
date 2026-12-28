@@ -39,15 +39,16 @@ export function mountExplorer(host: HTMLElement, initialQuery?: string, options:
     if (!active || replaying === active || !options.replay || last.phase !== "ready" || !["ready","failed"].includes(last.replay)) return
     const screen = last
     replaying = active
-    await show({...screen,replay:"running",replayResult:"Replaying this transaction locally…"},active)
+    await show({...screen,replay:"running",replayResult:"Replaying this transaction locally… This can take a minute."},active)
     if (active.signal.aborted || closed) return
     try {
       const result = await options.replay(screen.data.subtitle,active.signal)
       const gas = /^\d+$/.test(result.gasUsed) ? BigInt(result.gasUsed).toLocaleString("en-US") : result.gasUsed
       const status = result.status === "success" ? "Replay succeeded" : result.status === "reverted" ? "Replay reverted" : result.status
       await show({...screen,replay:"done",replayResult:status+" · "+gas+" gas · "+result.calls+(result.calls===1 ? " call" : " calls")},active)
-    } catch {
-      await show({...screen,replay:"failed",replayResult:"Local replay could not complete. The historical state or transaction type may be unavailable."},active)
+    } catch (cause) {
+      const reason = cause instanceof Error && cause.message ? cause.message : "The historical state or transaction type may be unavailable."
+      await show({...screen,replay:"failed",replayResult:"Local replay could not complete. "+reason},active)
     } finally {
       if (replaying === active) replaying = undefined
     }

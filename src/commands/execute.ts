@@ -180,6 +180,7 @@ export async function execute(item:ArcadeCommand,args:CommandArgs,origin:"person
   if(id==="game.resume") {
     if(!store.snapshot().walletTables.seats.some(s=>s.matchId===args.lobby)) throw new Error("Recover the seat first.")
     store.dispatch({...SYNC,kind:"resume-seat",lobbyId:args.lobby!})
+    if(snapshot()?.matchId!==args.lobby) throw new Error(store.snapshot().notice??"The table did not open.")
   }
   if(id==="game.seats") store.dispatch({...SYNC,kind:"recover-seats"})
   if(id==="game.refund" || id==="game.withdraw") {
