@@ -39,6 +39,28 @@ const oracles = {
       }
       return board.every(Boolean) ? "draw" : null
     }
+  },
+  // 25 cells, then the row the next stone must land in, or 5 for any row.
+  volley: {
+    initial: [...Array(25).fill(0), 5],
+    turn: state => state.slice(0, 25).filter(Boolean).length % 2,
+    moves: state => state.slice(0, 25).flatMap((cell, at) => !cell && [5, Math.floor(at / 5)].includes(state[25]) ? [at] : []),
+    after: (state, at) => {
+      const cells = state.slice(0, 25)
+      cells[at] = cells.filter(Boolean).length % 2 + 1
+      const row = at % 5
+      return [...cells, cells.slice(row * 5, row * 5 + 5).every(Boolean) ? 5 : row]
+    },
+    winner: state => {
+      const owner = (row, column) => row < 5 && column >= 0 && column < 5 ? state[row * 5 + column] : 0
+      for (let row = 0; row < 5; row++) for (let column = 0; column < 5; column++) {
+        for (const [down, right] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+          const line = [0, 1, 2, 3].map(step => owner(row + down * step, column + right * step))
+          if (line[0] && line.every(cell => cell === line[0])) return line[0] - 1
+        }
+      }
+      return state.slice(0, 25).every(Boolean) ? 1 : null
+    }
   }
 }
 /** 1 when the seat to move can force a win, 0 for a draw, -1 when it loses against best play. */
@@ -71,8 +93,22 @@ function tableGame(rows, results, moveLength = 1) {
   return { runtime: hex(gameModule({ step: [...step, ...op.const(-1)], result: [...result, ...op.const(0)] })) }
 }
 
-test("the legal moves are exactly the ones the rules accept, in every Takeaway position and along Lines games", async () => {
-  const positions = { takeaway: [], lines: [] }
+/** Every position of `count` Volley games played with seeded moves, the finished one last. */
+function volleyPositions(seed, count) {
+  const { initial, moves, after, winner } = oracles.volley
+  const positions = []
+  for (let game = 0; game < count; game++) {
+    for (let state = initial; ; state = after(state, moves(state)[seed % moves(state).length])) {
+      positions.push(state)
+      if (winner(state) !== null) break
+      seed = Math.imul(seed, 48271) >>> 1
+    }
+  }
+  return positions
+}
+
+test("the legal moves are exactly the ones the rules accept, in every Takeaway position and along Lines and Volley games", async () => {
+  const positions = { takeaway: [], lines: [], volley: volleyPositions(1, 3) }
   for (let pile = 0; pile <= 13; pile++) for (const seat of [0, 1]) positions.takeaway.push([pile, seat])
   for (const order of [[4, 0, 8, 2, 6, 1, 3, 5, 7], [0, 1, 2, 4, 3, 5, 7, 6, 8]]) {
     let board = oracles.lines.initial
@@ -132,26 +168,29 @@ async function everyGame(seat, choose) {
 }
 
 /**
- * Lines on V8, with one instance for every call. The search below makes about a million calls, too
- * many for the pinned interpreter in a unit test. Lines keeps nothing between calls, and
+ * One game on V8, with one instance for every call. The searches below make about a million calls, too
+ * many for the pinned interpreter in a unit test. The games keep nothing between calls, and
  * test/fuzz-hostile.mjs and bench/run.mjs hold the two engines equal.
  */
-const { exports: native } = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(games.lines.runtime.slice(2), "hex")))
-const linesOnV8 = Layer.succeed(GameRuntime, GameRuntime.of({
-  run: (_module, operation, state, seat, move) => {
-    const memory = new Uint8Array(native.memory.buffer)
-    const at = native.game_buffer()
-    memory.set(state, at)
-    memory.set(move, at + 4096)
-    if (operation === 2) return Effect.succeed(Uint8Array.of(native.game_result(state.length)))
-    const length = native.game_step(state.length, seat, move.length)
-    return length < 0 ? Effect.fail(new InvalidGameCall({ method: "step", reason: "rejected" }))
-      : Effect.succeed(memory.slice(at, at + length))
-  }
-}))
+const onV8 = name => {
+  const { exports: native } = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(games[name].runtime.slice(2), "hex")))
+  return Layer.succeed(GameRuntime, GameRuntime.of({
+    run: (_module, operation, state, seat, move) => {
+      const memory = new Uint8Array(native.memory.buffer)
+      const at = native.game_buffer()
+      memory.set(state, at)
+      memory.set(move, at + 4096)
+      if (operation === 2) return Effect.succeed(Uint8Array.of(native.game_result(state.length)))
+      const length = native.game_step(state.length, seat, move.length)
+      return length < 0 ? Effect.fail(new InvalidGameCall({ method: "step", reason: "rejected" }))
+        : Effect.succeed(memory.slice(at, at + length))
+    }
+  }))
+}
 
 test("no line of play beats the computer at Lines, whichever seat it holds", async t => {
-  const quick = board => Effect.runPromise(Effect.provide(chooseMove(games.lines, hex(board)), linesOnV8))
+  const lines = onV8("lines")
+  const quick = board => Effect.runPromise(Effect.provide(chooseMove(games.lines, hex(board)), lines))
   const computer = async board => Number((await quick(board)).data)
   for (const seat of [0, 1]) {
     const tally = await everyGame(seat, computer)
@@ -166,6 +205,44 @@ test("no line of play beats the computer at Lines, whichever seat it holds", asy
   // Negative control: a player that takes the first legal move loses, so the check above can fail.
   for (const seat of [0, 1]) {
     assert.ok((await everyGame(seat, async board => oracles.lines.moves(board)[0])).lost > 0)
+  }
+})
+
+test("at Volley the computer takes a win it can reach and avoids a loss on the next move", async t => {
+  const { moves, after, turn, winner } = oracles.volley
+  const volley = onV8("volley")
+  const quick = state => Effect.runPromise(Effect.provide(chooseMove(games.volley, hex(state)), volley))
+  const winsNow = state => moves(state).filter(move => winner(after(state, move)) === turn(state))
+  // A finished move is safe unless it hands over the last cell, and with it the game.
+  const safe = state => moves(state).filter(move => {
+    const next = after(state, move)
+    return winner(next) === null ? winsNow(next).length === 0 : winner(next) === turn(state)
+  })
+  const seen = { won: 0, defended: 0, firstMoveWouldFail: 0 }
+  for (const state of volleyPositions(7, 9).filter(state => winner(state) === null)) {
+    const [wins, holds] = [winsNow(state), safe(state)]
+    const wanted = wins.length > 0 ? wins : holds
+    // Skip positions where no move, or every move, will do. The search is the slow part.
+    if (wanted.length === 0 || wanted.length === moves(state).length) continue
+    const choice = await quick(state)
+    const move = Number(choice.data)
+    assert.equal(choice.seat, turn(state))
+    assert.ok(wanted.includes(move), "cell " + move + " at " + state + ", expected one of " + wanted)
+    seen[wins.length > 0 ? "won" : "defended"]++
+    if (!wanted.includes(moves(state)[0])) seen.firstMoveWouldFail++
+  }
+  t.diagnostic(JSON.stringify(seen))
+  // The positions exercise both rules, and a player that takes the first legal move breaks them.
+  assert.ok(seen.won > 0 && seen.defended > 0 && seen.firstMoveWouldFail > 0)
+
+  // The shipped interpreter chooses the same moves, well inside the ten seconds src/engine.ts allows.
+  const opening = oracles.volley.initial
+  for (const state of [opening, after(opening, 12), after(after(opening, 12), 10)]) {
+    const start = performance.now()
+    assert.deepEqual(await run(chooseMove(games.volley, hex(state))), await quick(state))
+    const elapsed = performance.now() - start
+    t.diagnostic("Volley move in " + Math.round(elapsed) + " ms")
+    assert.ok(elapsed < 10_000)
   }
 })
 
@@ -375,6 +452,15 @@ test("a table left while the computer thinks gets no move, and a wrong answer ne
     assert.match(table.error, error)
     assert.deepEqual([table.moves.length, table.remaining, table.options], [1, 12, []])
   }
+
+  // The computer also plays Volley. It answers in the row the player chose.
+  const volley = browser()
+  await volley.store.startPractice("volley", [], 1)
+  await volley.store.playMove(12)
+  const { table } = volley.store.snapshot()
+  assert.deepEqual([table.error, table.computer, table.moves.map(move => move.seat), table.status],
+    [null, 1, [0, 1], "Your move. You hold seat 0."])
+  assert.equal(Math.floor(volley.record().moves[1].moveData / 5), 2)
 
   // A runtime without a computer player keeps ordinary practice.
   const without = browser()

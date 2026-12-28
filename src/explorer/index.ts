@@ -82,7 +82,8 @@ export function mountExplorer(host: HTMLElement, initialQuery?: string, options:
     const input = locationQuery(location.hash)
     if (input !== undefined) void read(input)
   }
-  const onConnection = () => { void read(current) }
+  // A loaded report stays through connection changes. Only unfinished or failed reads restart.
+  const onConnection = () => { if (last.phase !== "ready") void read(current) }
   const onClick = (event:MouseEvent) => {
     if (!(event.target instanceof Element)) return
     if (event.target.closest("[data-be-retry]")) void read(current)

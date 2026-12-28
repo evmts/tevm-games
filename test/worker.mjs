@@ -26,9 +26,9 @@ const config :Workerd.Config = (
     (name = "arcade", worker = (
       compatibilityDate = "2026-10-01", globalOutbound = "anvil",
       modules = [${files.map(name => `(name = "${name}", ${name.endsWith(".wasm") ? "wasm" : "esModule"} = embed "${name}")`).join(",")}],
-      durableObjectNamespaces = [(className = "GameHub", uniqueKey = "tevm-games-integration", enableSql = true), (className = "ArcadeConversations", uniqueKey = "tevm-games-convo", enableSql = true)],
+      durableObjectNamespaces = [(className = "GameHub", uniqueKey = "tevm-games-integration", enableSql = true), (className = "ArcadeConversations", uniqueKey = "tevm-games-convo", enableSql = true), (className = "GuestTable", uniqueKey = "tevm-games-guest", enableSql = true)],
       durableObjectStorage = (localDisk = "storage"),
-      bindings = [(name = "NETWORK", text = ${JSON.stringify(JSON.stringify(config))}), (name = "MATCHES", durableObjectNamespace = (className = "GameHub")), (name = "CONVERSATIONS", durableObjectNamespace = (className = "ArcadeConversations"))]
+      bindings = [(name = "NETWORK", text = ${JSON.stringify(JSON.stringify(config))}), (name = "MATCHES", durableObjectNamespace = (className = "GameHub")), (name = "CONVERSATIONS", durableObjectNamespace = (className = "ArcadeConversations")), (name = "TABLES", durableObjectNamespace = (className = "GuestTable"))]
     )),
     (name = "anvil", external = (address = ${JSON.stringify(rpc.host)}, http = ())),
     (name = "storage", disk = (path = ${JSON.stringify(storage)}, writable = true))

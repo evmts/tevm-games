@@ -9,6 +9,7 @@ Open **Commands** anywhere in the web or Mac app, or press **⌘K** (Ctrl-K on W
 | `/restart` | Restart local practice on this game. In an authored game this replaces only its saved moves, even offline. |
 | `/play takeaway`, then `/move 2` | Start local practice and take two counters. |
 | `/play lines computer` | Practice alone. You hold seat 0 and the computer answers each move. |
+| `/invite volley` | Open a free table and get the link to send to a friend. |
 | `/send 12.50 USDC to 0x…` | Review the recipient and amount before opening your wallet. |
 | “Look up Base block 45000000 and show me its hash” | Ask your paired agent and open its suggested explorer command. |
 

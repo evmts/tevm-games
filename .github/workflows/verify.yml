@@ -100,6 +100,8 @@ jobs:
 
       - name: Lines, every board, seat and move
         run: zig test --dep rules -Mroot=test/zig/lines_exhaustive.zig -Mrules=games/lines.zig
+      - name: Volley, seeded matches and states against a bit-mask model
+        run: zig test --dep rules -Mroot=test/zig/volley_model.zig -Mrules=games/volley.zig
 
       - name: Settlement guest crypto shim
         run: zig test prover/guest/crypto.zig

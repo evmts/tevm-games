@@ -10,7 +10,7 @@ import type { ResultCode, Seat } from "./port.ts"
 // refuse. Each call keeps its fuel limit and `chooseMove` limits the number of calls. A module
 // can still make each call slow, so callers add a timeout.
 //
-// Only one-byte moves are tried: the moves of both built-in games and of every board control
+// Only one-byte moves are tried: the moves of every built-in game and of every board control
 // (games/view.zig). A game whose moves are longer has no computer player.
 
 /** Interpreter calls and positions visited, together, before `chooseMove` settles for its best answer. */

@@ -33,7 +33,8 @@ exports. To test the Rust implementation, run
 `cargo test --locked --manifest-path runtime/Cargo.toml`. To rebuild, install
 the Rust target `wasm32-unknown-unknown` and run `node runtime/build.mjs`.
 That command uses the committed `runtime/Cargo.lock` with `--locked` and
-replaces `runtime/wasmi.wasm`. Review and commit intentional binary updates.
+replaces `runtime/wasmi.wasm` only after the new build passes the same import
+and export checks. Review and commit intentional binary updates.
 
 ## Load a pinned URL
 
@@ -117,6 +118,9 @@ byte arrays for unused inputs.
 | `Rejected` | -3 | `rejected` | `game_step` or `game_result` returned a negative value |
 | `Trap` | -4 | `trap` | the game trapped or ran out of fuel |
 | `Output` | -5 | `output` | length over 4096, result over 3, or a negative `game_initial` |
+
+Rust `run` and JavaScript `RunGame` check the inputs before the module. A call
+with both an invalid input and an invalid module reports `Input`.
 
 SP1 guest dependency in [prover/guest/Cargo.toml](../prover/guest/Cargo.toml):
 

@@ -16,8 +16,11 @@ export type Hex = `0x${string}`
 /** Seat numbers are 0 and 1, exactly as the game ABI's `uint8 seat`. */
 export type Seat = 0 | 1
 
-/** The two games this UI renders with bespoke boards. */
-export type GameKind = "lines" | "takeaway"
+/** The built-in games that a Base lobby can host. */
+export type PaidGame = "lines" | "takeaway"
+
+/** Every built-in game this UI renders with a bespoke board. */
+export type GameKind = PaidGame | "volley"
 
 /** `result(bytes)`: 0 ongoing, 1 seat 0 wins, 2 seat 1 wins, 3 draw. */
 export type ResultCode = 0 | 1 | 2 | 3
@@ -81,7 +84,7 @@ export interface Quote {
 }
 
 export type Chargeable =
-  | { readonly kind: "create-lobby"; readonly game: GameKind; readonly proof?: 0 | 1 }
+  | { readonly kind: "create-lobby"; readonly game: PaidGame; readonly proof?: 0 | 1 }
   | { readonly kind: "join-lobby"; readonly lobbyId: string }
 
 // ---------------------------------------------------------------------------
@@ -90,7 +93,7 @@ export type Chargeable =
 
 export interface LobbySummary {
   readonly lobbyId: string
-  readonly game: GameKind
+  readonly game: PaidGame
   /** Address of the account that opened the table. */
   readonly host: Hex
   /** Indicative fee shown in the list. The binding value comes from `quote`. */
@@ -100,7 +103,7 @@ export interface LobbySummary {
 /** The seat the local player holds in a match. */
 export interface SeatGrant {
   readonly matchId: string
-  readonly game: GameKind
+  readonly game: PaidGame
   readonly seat: Seat
 }
 
@@ -141,7 +144,7 @@ export interface LobbiesPort {
    *   charge failed. The UI shows the message and charges nothing itself.
    */
   create(
-    input: { readonly game: GameKind; readonly quoteId: string },
+    input: { readonly game: PaidGame; readonly quoteId: string },
     onSubmitted: (txHash: Hex | null) => void
   ): Promise<SeatGrant>
   join(
@@ -176,6 +179,10 @@ export interface MatchStream {
   readonly opponentSeated: boolean
   /** The full canonical prefix, in order. */
   readonly events: ReadonlyArray<SignedEvent>
+  /** Free tables: the rematch, once a player opened it. */
+  readonly next?: Hex | null
+  /** A move this device signed for the next turn that the hub or table host has not confirmed yet. */
+  readonly outbox?: { readonly seq: number; readonly seat: Seat; readonly moveData: Hex } | null
 }
 
 export interface MatchesPort {
@@ -195,6 +202,10 @@ export interface MatchesPort {
    * The UI shows the move as "pending" until a `watch` delivery contains
    * event `seq`, and as "confirmed" from then on. Reject if the event was
    * not accepted; the UI then drops the pending move.
+   *
+   * Two rejections do not end the move, because only the stream can:
+   * - code "undelivered": signed and saved, and the port sends it again.
+   * - code "conflict": another move holds `seq`. The next delivery shows it.
    */
   submit(input: {
     readonly matchId: string
@@ -202,6 +213,45 @@ export interface MatchesPort {
     readonly seat: Seat
     readonly moveData: Hex
   }): Promise<void>
+}
+
+// ---------------------------------------------------------------------------
+// Free tables: an invitation link, two device keys, no wallet and no chain
+// ---------------------------------------------------------------------------
+
+export interface GuestGrant {
+  readonly id: Hex
+  readonly game: GameKind
+  /** `null` for somebody who watches. */
+  readonly seat: Seat | null
+  /** True when this visitor may still take a seat. */
+  readonly open: boolean
+}
+
+export interface GuestSummary {
+  readonly id: Hex
+  readonly game: GameKind
+  readonly seat: Seat
+  readonly moves: number
+  readonly waiting: boolean
+  readonly finished: boolean
+}
+
+export interface GuestsPort extends MatchesPort {
+  /** Open a table and hold `seat`. Seat 0 moves first. */
+  open(game: GameKind, seat: Seat): Promise<GuestGrant>
+  /** Look at a table behind an invitation. Takes no seat. */
+  visit(id: Hex): Promise<GuestGrant>
+  /** Take the free seat. */
+  join(id: Hex): Promise<GuestGrant>
+  /** Move both players to a new table with the seats swapped. */
+  rematch(matchId: string): Promise<GuestGrant>
+  /** Tables this device holds a seat at, newest first. */
+  list(): ReadonlyArray<GuestSummary>
+  /** The module a record file carries. */
+  module(game: GameKind): Hex
+  /** Check every signature and move of a record. Rejects at the first one that fails. */
+  replay(record: import("./record.ts").MatchRecord): Promise<{ readonly game: GameKind; readonly stream: MatchStream }>
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +276,8 @@ export interface ArcadePort {
   readonly engine: EnginePort
   readonly lobbies: LobbiesPort
   readonly matches: MatchesPort
+  /** Absent in hosts that have no free tables. */
+  readonly guests?: GuestsPort
   readonly agent: AgentPort
 }
 

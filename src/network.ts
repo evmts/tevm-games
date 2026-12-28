@@ -5,6 +5,7 @@ import { connectNetwork, makeClient, type NetworkClient } from "../network/clien
 import { parseConfig, type NetworkConfig } from "../network/config.vibe"
 import { chainLayer, ZERO_ADDRESS } from "../network/lobby.vibe"
 import { fetchRelay } from "../network/platform.ts"
+import { storedOutbox } from "../network/outbox.ts"
 import { replayArchive, type ArchivedMatch } from "../channel/Journal.vibe"
 import { gameRules, ruleRuntime, browserChainPlatform } from "./engine.ts"
 import type { ArcadePort } from "./port.ts"
@@ -12,6 +13,10 @@ import type { ArcadePort } from "./port.ts"
 export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
   const platform = browserChainPlatform
   const relay = fetchRelay(import.meta.env.VITE_RELAY_URL || "/api")
+  const outbox = storedOutbox({
+    get: key => localStorage.getItem(key),
+    set: (key, value) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value)
+  })
   let settings: Promise<NetworkConfig> | undefined
   function config() {
     return settings ??= (async () => {
@@ -34,7 +39,7 @@ export function networkPorts(): Pick<ArcadePort, "lobbies" | "matches"> {
     const cfg = await config()
     const wallet = await gameWallet(interactive)
     if (!wallet) throw new Error("Connect a Base wallet to play.")
-    return connectNetwork({ config: cfg, wallet, platform, relay, interactive: false })
+    return connectNetwork({ config: cfg, wallet, platform, relay, interactive: false, outbox })
   }
   function player(interactive = true) {
     if (connected) return connected

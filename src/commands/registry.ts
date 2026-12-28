@@ -22,8 +22,9 @@ export interface CommandResult {
 const field = (key:string,label:string,placeholder="",initial="",options:readonly string[]=[]):FieldSpec => ({
   key,label,placeholder,initial,hint:"",kind:options.length ? "choice":"text",options:options.map(value=>({value,label:value}))
 })
-const game=field("game","Game","","lines",["lines","takeaway"])
+const game=field("game","Game","","lines",["lines","takeaway","volley"])
 const opponent=field("opponent","Opponent","","self",["self","computer"])
+const paidGame=field("game","Game","","lines",["lines","takeaway"])
 const lobby=field("lobby","Table ID","0x…")
 const proof=field("proof","Settlement","","trust",["trust","zk"])
 const items:ArcadeCommand[]=utilities.map(u=>({
@@ -46,13 +47,14 @@ add("explorer.replay","Replay a transaction","Execute a Base transaction locally
 add("game.catalog","Game catalog","List built-in and published games.","Games","read",true)
 add("game.create","Create a game","Open the Zig game authoring and MCP setup.","Games","navigate",true)
 add("game.authored","Open authored game","Open a game by its WASM content hash.","Games","navigate",true,[field("id","Game module hash","0x…")])
+add("game.invite","Play a friend","Open a free table and get its invitation link. No account or wallet.","Games","action",false,[game])
 add("game.practice","Play local practice","Start a game on this device. Move for both seats or play the computer.","Games","action",true,[game,opponent])
 add("game.table","Current table","Read the board, moves and available turns.","Games","read",true)
-add("game.move","Play a move","Enter a legal move from the current table.","Games","action",true,[field("move","Move byte","0–8 for Lines, 1–3 for Takeaway")])
+add("game.move","Play a move","Enter a legal move from the current table.","Games","action",true,[field("move","Move byte","0–24 for Volley, 0–8 for Lines, 1–3 for Takeaway")])
 add("game.restart","Restart practice","Start over at this local table.","Games","review",true)
 add("game.leave","Leave table","Return to the game catalog.","Games","review",true)
 add("game.lobbies","Open lobbies","Read the available Base tables.","Games","read",false)
-add("game.open","Open a paid table","Review the fee for a table on Base.","Games","review",false,[game,proof])
+add("game.open","Open a paid table","Review the fee for a table on Base.","Games","review",false,[paidGame,proof])
 add("game.join","Join a table","Review the fee for joining a Base lobby.","Games","review",false,[lobby])
 add("game.seats","Recover my seats","Look up seats for the connected wallet.","Games","review",false)
 add("game.resume","Resume a seat","Open a recovered table.","Games","action",false,[lobby])
@@ -90,13 +92,19 @@ export function formatSlash(name:string,args:CommandArgs={}):string {
 }
 const aliases:Readonly<Record<string,string>>={
   ...Object.fromEntries(utilities.map(utility=>[utility.id,"utility."+utility.id])),
-  explorer:"explorer.lookup",replay:"explorer.replay",play:"game.practice",move:"game.move",table:"game.table",
+  explorer:"explorer.lookup",replay:"explorer.replay",play:"game.practice",invite:"game.invite",move:"game.move",table:"game.table",
   games:"game.catalog",create:"game.create",authored:"game.authored",restart:"game.restart",leave:"game.leave",
   lobbies:"game.lobbies",join:"game.join",open:"game.open",seats:"game.seats",resume:"game.resume",refund:"game.refund",
   withdraw:"game.withdraw",wallet:"wallet.status",connect:"wallet.connect",disconnect:"wallet.disconnect",theme:"arcade.theme",
   home:"navigate.home","authored-move":"game.authored-move","authored-state":"game.authored-state"
 }
 export const resolveCommandName=(text:string)=>Object.hasOwn(aliases,text)?aliases[text]!:text
+/** A named choice matches its listed value in any letter case. Other values pass through unchanged. */
+function namedValue(f:FieldSpec|undefined,value:string):string {
+  if(f?.kind!=="choice" || f.options.some(option=>option.value===value)) return value
+  const wanted=value.trim().toLowerCase()
+  return f.options.find(option=>option.value.toLowerCase()===wanted)?.value ?? value
+}
 /** Quoting, positionals and key=value share the same registry validation as the forms. */
 export function parseSlash(text:string):{name:string;arguments:Record<string,string>} {
   if(text.length>3000) throw new Error("Command too long.")
@@ -115,7 +123,7 @@ export function parseSlash(text:string):{name:string;arguments:Record<string,str
     if(part[3]) {
       try { value=JSON.parse(part[3]) } catch { throw new Error("Check the command arguments and quotation marks.") }
     } else value=part[2]!
-    if(key){if(Object.hasOwn(args,key)) throw new Error("Duplicate field: "+key);args[key]=value}
+    if(key){if(Object.hasOwn(args,key)) throw new Error("Duplicate field: "+key);args[key]=namedValue(item.fields.find(f=>f.key===key),value)}
     else values.push(value)
     rest=rest.slice(part[0].length).trim()
   }

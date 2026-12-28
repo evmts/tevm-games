@@ -8,6 +8,7 @@ import { describe, parseConfig, type NetworkConfig } from "../network/config.vib
 import { chainLayer } from "../network/lobby.vibe"
 import { publicGames } from "../network/catalog.vibe"
 import { fetchRelay } from "../network/platform.ts"
+import { storedOutbox } from "../network/outbox.ts"
 import {
   liveTables, walletAccount, offlineTable, type SavedTranscript, type Charge, type ChargeRequest, type TableRow, type TableView
 } from "./authoredNetwork.vibe"
@@ -62,7 +63,7 @@ function liveBridgeFor(game: string) {
     return {
       config,
       catalog: publicGames(config),
-      api: liveTables(config, fetchRelay(import.meta.env.VITE_RELAY_URL || "/api")),
+      api: liveTables(config, fetchRelay(import.meta.env.VITE_RELAY_URL || "/api"), storedOutbox({ get: stored, set: store })),
       reads: ManagedRuntime.make(chainLayer(config, platform))
     }
   }

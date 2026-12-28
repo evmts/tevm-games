@@ -1,0 +1,391 @@
+import { AbiCodec, parseJson, stringifyJson, type Address, type Hex } from "@tevm/effect"
+import { Eip712 } from "voltaire-effect/crypto"
+import { Address as Addresses, Hex as HexBytes } from "voltaire-effect/primitives"
+import { describe, NetworkError } from "./config.vibe"
+import { ZERO_ADDRESS } from "./lobby.vibe"
+import { accept, InvalidChannelEvent, moveMessage, openChannel, propose, type Frame, type Opening, type Rules } from "./refs.vibe"
+import { type EventStore, type SqlExec, type StoredEvent, type StoredStream } from "./store.vibe"
+import { MAX_MOVE_BYTES, moveOf, parseWire, signatureOf, type RelayRequest, type RelayResponse, type WireEvent } from "./wire.vibe"
+
+// A guest table is a channel with no chain behind it. Two browsers each make a key, the
+// opening commits to the table, the rules and both keys, and every move is signed and replayed
+// exactly as on a paid table. Nothing is charged, won or settled.
+
+/** 16 random bytes. Holding the ID is the invitation, so a client must never guess or list one. */
+export const TABLE_ID = /^0x[0-9a-f]{32}$/
+const ADDRESS = /^0x[0-9a-f]{40}$/
+const HASH = /^0x[0-9a-f]{64}$/
+
+/** The most moves a table stores. Both built-in games end within 13. */
+export const MAX_GUEST_MOVES = 1024
+/** The longest one read may wait for a change. */
+export const MAX_WAIT_MS = 20_000
+
+export interface GuestTable {
+  readonly id: Hex
+  readonly rulesHash: Hex
+  /** `null` while the seat is free. */
+  readonly seats: readonly [Address | null, Address | null]
+  /** The rematch both players move to, once one of them has opened it. */
+  readonly next: Hex | null
+}
+
+/** What `GET /tables/<id>` returns. `rev` grows with every change and orders readings. */
+export interface GuestReading {
+  readonly table: GuestTable
+  readonly rev: number
+  readonly events: ReadonlyArray<WireEvent>
+}
+
+const DOMAIN = { name: "Tevm Games Guest", version: "1", chainId: 0 }
+
+/** The opening of a table whose two seats are taken. Anyone can derive it from the table. */
+export effect function guestOpening(id: Hex, rulesHash: Hex, seats: readonly [Address, Address]) {
+  const statement = {
+    domain: DOMAIN,
+    types: { GuestTable: [
+      { name: "table", type: "bytes" }, { name: "rulesHash", type: "bytes32" },
+      { name: "seat0", type: "address" }, { name: "seat1", type: "address" }
+    ] },
+    primaryType: "GuestTable",
+    message: { table: id, rulesHash, seat0: seats[0], seat1: seats[1] }
+  }
+  const openingHash = try HexBytes.fromBytes(try Eip712.hashTypedData(statement))
+  const opening: Opening = { chainId: 0, lobby: ZERO_ADDRESS, openingHash, rulesHash, seats }
+  return opening
+}
+
+/** A player signs this to name the table where the rematch happens. */
+export function rematchMessage(openingHash: Hex, next: Hex) {
+  return {
+    domain: DOMAIN,
+    types: { GuestRematch: [{ name: "openingHash", type: "bytes32" }, { name: "next", type: "bytes" }] },
+    primaryType: "GuestRematch",
+    message: { openingHash, next }
+  }
+}
+
+/** One move as a record keeps it. Turn, head, state and result follow from the replay. */
+export interface GuestMove {
+  readonly seat: 0 | 1
+  readonly data: Hex
+  readonly signature: Hex
+}
+
+/**
+ * Replay a match from nothing but its table, its rules and its signed moves. The host is not
+ * trusted: a changed, missing, reordered or unsigned move fails here. A host can only withhold
+ * the newest moves, and `frame.turn` shows how many it served.
+ */
+export effect function replayGuest(
+  table: { readonly id: Hex; readonly rulesHash: Hex; readonly seats: readonly [Address, Address] },
+  moves: ReadonlyArray<GuestMove>, rules: Rules
+) {
+  if (!TABLE_ID.test(table.id) || table.seats[0] === table.seats[1] || moves.length > MAX_GUEST_MOVES) {
+    throw new InvalidChannelEvent({ reason: "invalid guest table" })
+  }
+  const opening = try guestOpening(table.id, table.rulesHash, table.seats)
+  let frame: Frame = try openChannel(opening, rules)
+  const events: WireEvent[] = []
+  for (const entry of moves) {
+    const { move } = try propose(rules, frame, entry.seat, entry.data)
+    frame = try accept(opening, rules, frame, move, signatureOf(entry.signature))
+    events.push({ ...move, seat: entry.seat, signature: entry.signature })
+  }
+  return { opening, frame, events }
+}
+
+/** Sign the next move of a replayed match. */
+export effect function signGuestMove(
+  match: { readonly opening: Opening; readonly frame: Frame }, rules: Rules, seat: 0 | 1, data: Hex, key: Uint8Array
+) {
+  const { move } = try propose(rules, match.frame, seat, data)
+  const signature = try packed(try Eip712.signTypedData(moveMessage(match.opening, move), key))
+  const event: WireEvent = { ...move, seat, signature }
+  return event
+}
+
+/** Name the next table as a player of this one. */
+export effect function signRematch(openingHash: Hex, next: Hex, key: Uint8Array) {
+  return try packed(try Eip712.signTypedData(rematchMessage(openingHash, next), key))
+}
+
+effect function packed(signature: Eip712.Eip712Signature) {
+  return try HexBytes.fromBytes(new Uint8Array([...signature.r, ...signature.s, signature.v]))
+}
+
+/** The address of a device key. */
+export effect function guestAddress(key: Uint8Array) {
+  return Addresses.toHex(try Addresses.fromPrivateKey(key)).toLowerCase() as Address
+}
+
+/** A table row as the host stores it. */
+export interface GuestRow {
+  readonly rulesHash: string
+  readonly seat0: string | null
+  readonly seat1: string | null
+  readonly next: string | null
+}
+
+/** Storage of the seats. Each call is atomic. The signed moves live in an `EventStore`. */
+export interface GuestSeatStore {
+  load(id: string): GuestRow | null
+  /** `opponent` is null until somebody joins. A rematch names it at once. */
+  create(id: string, rulesHash: string, seat: 0 | 1, player: string, opponent: string | null): void
+  /** Takes a free seat. Never replaces a player. */
+  seat(id: string, seat: 0 | 1, player: string): void
+  /** Names the rematch once. */
+  next(id: string, next: string): void
+}
+
+const SEATS_SCHEMA = `CREATE TABLE IF NOT EXISTS guest_tables (
+  id TEXT PRIMARY KEY, rules TEXT NOT NULL, seat0 TEXT, seat1 TEXT, next TEXT)`
+
+/** One implementation for Durable Object storage and for node:sqlite. Creates its schema. */
+export function sqlGuestSeats(exec: SqlExec): GuestSeatStore {
+  exec(SEATS_SCHEMA, [])
+  const text = (value: unknown) => typeof value === "string" ? value : null
+  return {
+    load(id) {
+      const row = exec("SELECT rules, seat0, seat1, next FROM guest_tables WHERE id = ?", [id])[0]
+      return row === undefined ? null
+        : { rulesHash: String(row["rules"]), seat0: text(row["seat0"]), seat1: text(row["seat1"]), next: text(row["next"]) }
+    },
+    create(id, rulesHash, seat, player, opponent) {
+      exec(`INSERT INTO guest_tables (id, rules, seat${seat}) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING`, [id, rulesHash, player])
+      if (opponent !== null) this.seat(id, seat === 0 ? 1 : 0, opponent)
+    },
+    seat(id, seat, player) {
+      exec(`UPDATE guest_tables SET seat${seat} = ? WHERE id = ? AND seat${seat} IS NULL`, [player, id])
+    },
+    next(id, next) {
+      exec("UPDATE guest_tables SET next = ? WHERE id = ? AND next IS NULL", [next, id])
+    }
+  }
+}
+
+/** Wakes the reads that wait on a table. `makeBell` in platform.ts is the only one. */
+export interface Bell {
+  ring(id: string): void
+  /** Listens at once. `changed` resolves on the next ring of `id`, after `ms`, or on `stop`. */
+  listen(id: string, ms: number): Listening
+}
+
+export interface Listening {
+  readonly changed: Promise<void>
+  stop(): void
+}
+
+export interface GuestHost {
+  readonly seats: GuestSeatStore
+  readonly events: EventStore.Shape
+  readonly bell: Bell
+  /** The rules this host serves, by module hash. */
+  readonly rules: (rulesHash: string) => Rules | null
+}
+
+const STATUS: Readonly<Record<string, number>> = { event: 400, JsonRpcParseError: 400, request: 400, move: 422 }
+
+const wireOf = (event: StoredEvent): WireEvent => ({
+  turn: event.turn, previous: event.previous, seat: event.seat, data: event.data,
+  stateHash: event.stateHash, result: event.result, signature: event.signature
+})
+
+const frameOf = (stream: StoredStream): Frame => {
+  const last = stream.events.at(-1)
+  return last === undefined ? stream.match.frame : { turn: last.turn, head: last.head, state: last.state, result: last.result }
+}
+
+const sameMove = (a: WireEvent, b: WireEvent) => a.previous === b.previous && a.seat === b.seat && a.data === b.data &&
+  a.stateHash === b.stateHash && a.result === b.result
+
+/** Read exactly `keys` from a JSON object. Hex is lower-cased, so it compares as text. */
+effect function fieldsOf(body: string | null, keys: ReadonlyArray<string>) {
+  const bad = (reason: string) => new NetworkError({ code: "request", message: `Malformed request: ${reason}.` })
+  if (body === null) throw bad("the body is missing")
+  const input: unknown = try parseJson(body)
+  if (typeof input !== "object" || input === null || Array.isArray(input)) throw bad("expected an object")
+  const record = input as Record<string, unknown>
+  for (const key of Object.keys(record)) if (!keys.includes(key)) throw bad(`unknown field "${key}"`)
+  const text = (key: string) => {
+    const value = record[key]
+    return typeof value === "string" ? value.toLowerCase() : ""
+  }
+  return { record, text, bad }
+}
+
+/**
+ * The free-table host. Every request may be retried: a lost answer never changes a table twice.
+ *
+ *   PUT  /tables/<id>               { rulesHash, seat, player, opponent? }   open a table under a fresh random ID
+ *   GET  /tables/<id>?after=<rev>   the table; waits up to 20 s for a reading newer than <rev>
+ *   POST /tables/<id>/join          { player }                    take the free seat
+ *   POST /tables/<id>/events        one signed move
+ *   POST /tables/<id>/rematch       { next, seat, signature }     name the next table
+ *
+ * Errors are `{ code, message }`: 400 malformed, 404 unknown table or rules, 409 seat or turn
+ * already taken, 413 too large, 422 bad signature or illegal move, 502 storage failure.
+ */
+export function makeGuestTables(host: GuestHost) {
+  effect function reply(status: number, body: unknown) {
+    const response: RelayResponse = { status, body: try stringifyJson(body) }
+    return response
+  }
+  const missing = () => reply(404, { code: "unknown-table", message: "This table is closed or the link is incomplete. Free tables close seven days after the last move." })
+
+  effect function reading(id: string) {
+    const row = host.seats.load(id)
+    if (row === null) return null
+    const stream = row.seat0 !== null && row.seat1 !== null ? try host.events.load(id) : null
+    const events = stream === null ? [] : stream.events.map(wireOf)
+    const table: GuestTable = {
+      id: id as Hex, rulesHash: row.rulesHash as Hex,
+      seats: [row.seat0 as Address | null, row.seat1 as Address | null], next: row.next as Hex | null
+    }
+    const taken = (row.seat0 === null ? 0 : 1) + (row.seat1 === null ? 0 : 1)
+    const current: GuestReading = { table, rev: taken + events.length + (row.next === null ? 0 : 1), events }
+    return current
+  }
+
+  effect function answer(id: string) {
+    const current = try reading(id)
+    return current === null ? try missing() : try reply(200, current)
+  }
+
+  /** Store turn 0 as soon as both seats are known. Repeating it changes nothing. */
+  effect function begin(id: string) {
+    const row = host.seats.load(id)
+    if (row === null || row.seat0 === null || row.seat1 === null) return
+    const rules = host.rules(row.rulesHash)
+    if (rules === null) throw new NetworkError({ code: "rules", message: "This host no longer serves the rules of this table." })
+    const opening = try guestOpening(id as Hex, row.rulesHash as Hex, [row.seat0 as Address, row.seat1 as Address])
+    try host.events.create(id, { game: null, opening, runtime: rules.runtime, frame: try openChannel(opening, rules) })
+  }
+
+  effect function open(id: string, body: string | null) {
+    const { record, text, bad } = try fieldsOf(body, ["rulesHash", "seat", "player", "opponent"])
+    const rulesHash = text("rulesHash")
+    const player = text("player")
+    const seat = record["seat"]
+    if (!HASH.test(rulesHash)) throw bad("rulesHash must be 32 bytes of hex")
+    if (!ADDRESS.test(player)) throw bad("player must be an address")
+    if (seat !== 0 && seat !== 1) throw bad("seat must be 0 or 1")
+    const opponent = record["opponent"] === undefined ? null : text("opponent")
+    if (opponent !== null && (!ADDRESS.test(opponent) || opponent === player)) throw bad("opponent must be another address")
+    if (host.rules(rulesHash) === null) return try reply(404, { code: "unknown-rules", message: "This host does not serve that game." })
+    if (host.seats.load(id) === null) {
+      host.seats.create(id, rulesHash, seat, player, opponent)
+    }
+    const row = host.seats.load(id)
+    // The same request again is a retry. Anything else is a collision and learns nothing.
+    if (row === null || row.rulesHash !== rulesHash || (seat === 0 ? row.seat0 : row.seat1) !== player) {
+      return try reply(409, { code: "taken", message: "That table ID is in use. Open a new table." })
+    }
+    try begin(id)
+    return try answer(id)
+  }
+
+  effect function takeSeat(id: string, body: string | null) {
+    const { text, bad } = try fieldsOf(body, ["player"])
+    const player = text("player")
+    if (!ADDRESS.test(player)) throw bad("player must be an address")
+    const before = host.seats.load(id)
+    if (before === null) return try missing()
+    if (before.seat0 !== player && before.seat1 !== player) {
+      if (before.seat0 !== null && before.seat1 !== null) {
+        return try reply(409, { code: "full", message: "Both seats are taken. You can watch this match." })
+      }
+      host.seats.seat(id, before.seat0 === null ? 0 : 1, player)
+    }
+    // Also repairs a table whose host stopped between the seat and the opening.
+    try begin(id)
+    host.bell.ring(id)
+    return try answer(id)
+  }
+
+  effect function append(id: string, body: string | null) {
+    if (body === null) throw new NetworkError({ code: "request", message: "Malformed request: the body is missing." })
+    if (host.seats.load(id) === null) return try missing()
+    const event = try parseWire(try parseJson(body))
+    // Repairs a table whose host stopped between the second seat and the opening.
+    if (try host.events.load(id) === null) try begin(id)
+    const stream = try host.events.load(id)
+    if (stream === null) return try reply(409, { code: "waiting", message: "Wait for your opponent to take the other seat." })
+    const conflict = { code: "conflict", message: `Turn ${event.turn} does not extend the match. Reload it and retry.` }
+    const taken = stream.events[event.turn - 1]
+    if (taken !== undefined) return sameMove(taken, event) ? try reply(200, { status: "duplicate" }) : try reply(409, conflict)
+    if (event.turn > MAX_GUEST_MOVES) return try reply(422, { code: "too-long", message: `A free table holds ${MAX_GUEST_MOVES} moves.` })
+    const rules: Rules = { runtime: stream.match.runtime }
+    const next = try accept(stream.match.opening, rules, frameOf(stream), moveOf(event), signatureOf(event.signature))
+    const outcome = try host.events.append(id, { ...event, head: next.head, state: next.state })
+    if (outcome === "conflict") return try reply(409, conflict)
+    host.bell.ring(id)
+    return try reply(200, { status: outcome })
+  }
+
+  effect function rematch(id: string, body: string | null) {
+    const { record, text, bad } = try fieldsOf(body, ["next", "seat", "signature"])
+    const next = text("next")
+    const signature = text("signature")
+    const seat = record["seat"]
+    if (!TABLE_ID.test(next) || next === id) throw bad("next must be another table ID")
+    if (!/^0x[0-9a-f]{130}$/.test(signature)) throw bad("signature must be 65 bytes of hex")
+    if (seat !== 0 && seat !== 1) throw bad("seat must be 0 or 1")
+    const row = host.seats.load(id)
+    if (row === null) return try missing()
+    const stream = try host.events.load(id)
+    if (stream === null || frameOf(stream).result === 0) {
+      return try reply(409, { code: "running", message: "Finish this match before the rematch." })
+    }
+    const signer = try Addresses.fromHex(stream.match.opening.seats[seat])
+    const signed = try Eip712.verifyTypedData(signatureOf(signature as Hex), rematchMessage(stream.match.opening.openingHash, next as Hex), signer)
+    if (!signed) return try reply(422, { code: "signer", message: "Only a player at this table can open the rematch." })
+    host.seats.next(id, next)
+    host.bell.ring(id)
+    return try answer(id)
+  }
+
+  effect function route(request: RelayRequest) {
+    const [path = "", query = ""] = request.path.split("?")
+    const target = /\/tables\/(0x[0-9a-f]{32})(?:\/(join|events|rematch))?$/.exec(path)
+    if (target === null) return try missing()
+    const id = target[1] ?? ""
+    const action = target[2]
+    if (action === undefined && request.method === "PUT") return try open(id, request.body)
+    if (action === undefined && request.method === "GET") {
+      const after = Number(new URLSearchParams(query).get("after") ?? -1)
+      // Listen before reading, so a change between the two still wakes this reader.
+      const listening = host.bell.listen(id, after >= 0 ? MAX_WAIT_MS : 0)
+      const current = try reading(id)
+      if (current === null || current.rev > after) listening.stop()
+      try Effect.promise(() => listening.changed)
+      return try answer(id)
+    }
+    if (action !== undefined && request.method === "POST") {
+      if (action === "join") return try takeSeat(id, request.body)
+      return action === "events" ? try append(id, request.body) : try rematch(id, request.body)
+    }
+    return try reply(405, { code: "method", message: `${request.method} is not supported here.` })
+  }
+
+  /** Never fails for a request-level problem: every such failure becomes a JSON error response. */
+  effect function handle(request: RelayRequest) {
+    if (request.body !== null && request.body.length > MAX_MOVE_BYTES * 2 + 1024) {
+      return try reply(413, { code: "too-large", message: "The request is too large." })
+    }
+    return route(request) catch effect (cause) => {
+      const error = describe(cause)
+      return try reply(STATUS[error.code] ?? 502, { code: error.code, message: error.message })
+    }
+  }
+
+  return { handle }
+}
+
+/** Index rules by their Keccak-256, the ID of the game. */
+export effect function rulesByHash(games: ReadonlyArray<Rules>) {
+  const codec = try AbiCodec
+  const known = new Map<string, Rules>()
+  for (const game of games) known.set(try codec.keccak256(game.runtime), game)
+  return known
+}

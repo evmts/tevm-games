@@ -87,7 +87,7 @@ function compileContracts() {
 
 export async function main() {
   const games = {}
-  for (const name of ["lines", "takeaway"]) {
+  for (const name of ["lines", "takeaway", "volley"]) {
     games[name] = { runtime: compileGame(new URL("games/" + name + ".zig", root)) }
   }
   const contract = compileContracts()

@@ -10,7 +10,8 @@ import { LOBBY_ABI } from "../network/abi.ts"
 import { participant } from "../network/agent.vibe"
 import { BASE, BASE_ID, describe, gameIdOf, matchIdOf, NetworkError, type NetworkConfig } from "../network/config.vibe"
 import { readGame, uintField } from "../network/lobby.vibe"
-import type { RelayRequest, RelayResponse } from "../network/wire.vibe"
+import { parseWire, type RelayRequest, type RelayResponse, type WireEvent } from "../network/wire.vibe"
+import { memoryOutbox, type Outbox } from "../network/outbox.ts"
 
 // Paid live tables for any published game module. `game` is always the Keccak-256 of the
 // module bytes. Every lobby and match rule lives in `participant` (network/agent.vibe): this
@@ -117,7 +118,7 @@ export effect function walletAccount(interactive: boolean) {
  * Tables of one game. Reads need the chain services of `chainLayer`. `pay` and `play` also
  * need a voltaire-effect `Transport` over the player's EIP-1193 wallet.
  */
-export function liveTables(config: NetworkConfig, send: Send) {
+export function liveTables(config: NetworkConfig, send: Send, outbox: Outbox = memoryOutbox()) {
   const actions = participant(config, send)
 
   /** Open and active tables of `game`, the connected account's own first. */
@@ -251,6 +252,9 @@ export function liveTables(config: NetworkConfig, send: Send) {
    * Sign and submit one move as the seated account. The wallet opens once, for
    * `eth_signTypedData_v4`. `participant.submit` verifies the signature against the seat
    * before the hub sees it, so a move signed by another account is never relayed.
+   *
+   * The signed move is saved before it is sent. While the hub has not answered, playing the same
+   * move sends the same signature again, and a different move for that turn is refused.
    */
   effect function play(game: string, matchId: string, account: Address, input: string) {
     if (!MOVE.test(input)) throw fail("move", "Enter the move as hex bytes, for example 0x02.")
@@ -259,9 +263,33 @@ export function liveTables(config: NetworkConfig, send: Send) {
     if (record.status !== 2n || seat < 0) throw fail("move", "This wallet holds no seat at an active table of this game.")
     try sameAccount(account)
     const prepared = try actions.prepare(game, matchId, seat, input.toLowerCase() as Hex)
+    const kept = try sync(() => outbox.read(matchId))
+    const waiting = kept === null ? null : parseWire(kept) catch () => null
+    if (waiting !== null && waiting.previous === prepared.move.previous && waiting.seat === seat) {
+      if (waiting.data !== prepared.move.data) {
+        throw fail("signed", "You already signed " + waiting.data + " for this turn. Submit it again, or wait for the hub.")
+      }
+      try resend(game, matchId, waiting)
+      return try table(game, matchId, account)
+    }
     const signature = try wallet<string>("eth_signTypedData_v4", [account, try stringifyJson(prepared.typedData)])
-    try actions.submit(game, matchId, { ...prepared.move, signature })
+    const event = try parseWire({ ...prepared.move, signature })
+    try sync(() => outbox.save(matchId, event))
+    try resend(game, matchId, event)
     return try table(game, matchId, account)
+  }
+
+  // Only an answer ends a saved move. Without one, it stays saved and the player is told so.
+  effect function resend(game: string, matchId: string, event: WireEvent) {
+    actions.submit(game, matchId, event) catch effect (cause) => {
+      const error = describe(cause)
+      if (error.code === "offline") {
+        throw fail("undelivered", "Your signed move is saved. Submit it again when the hub is back. The wallet will not ask twice.")
+      }
+      try sync(() => outbox.clear(matchId))
+      throw error
+    }
+    try sync(() => outbox.clear(matchId))
   }
 
   return { discover, quote, pay, chargeStatus, table, play }
