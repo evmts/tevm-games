@@ -73,6 +73,16 @@ bash scripts/verify-all.sh   # One PASS or FAIL line per gate. Run test:proof se
 
 Browser tests use an externally installed Playwright via `PLAYWRIGHT_MODULE`. Set `ARCADE_BROWSER_SEATS=1` when running the multiplayer test to exercise paid seat recovery and wallet actions in Chromium against local Anvil.
 
+For a smaller run, pass gate names to `bash scripts/verify-all.sh`.
+An unknown name exits with status 2 before any gate runs.
+The [command tests](test/verification-cli.test.mjs) exercise this from outside the checkout.
+
+The [view tests](test/games-decoding-property.test.mjs) enumerate all 19,683
+Lines boards and all 65,536 two-byte Takeaway inputs. Lines offers only empty
+cells. Takeaway rejects a remaining count above 13 or a seat above 1.
+The [runtime tests](test/games.test.mjs) also compare the committed Wasm
+bytes with the result of compiling the Zig sources.
+
 ### Verification, testing, safety audit & benchmarks
 
 Every number below was measured by `bash scripts/verify-all.sh` in a 4-vCPU Linux container (Zig 0.16.0, Lean 4.35.0, Z3 4.8.12, Forge 1.10.1, Node 24.22.2). [`verify/README.md`](verify/README.md) explains each suite and how to keep it current.

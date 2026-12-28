@@ -7,6 +7,16 @@ Formal proofs about the code every Tevm Games host runs. Two suites cover differ
 | [`lean/`](lean) | Rules, replay and ledger as mathematics: every state, every log, every amount | The differential fuzzer [`test/differential.mjs`](../test/differential.mjs), which runs the compiled Zig modules against the Lean model |
 | [`smt/`](smt) | Machine integers: `i32`, `u8`, `usize` and `uint256` casts, bounds and wraparound | [`smt/model_pins.json`](smt/model_pins.json), which hashes the source text of every modeled function |
 
+## Run selected checks
+
+From the repository root, run `bash scripts/verify-all.sh lean-hygiene`
+for the source hygiene check. The script runs a named gate once even if
+you repeat it. Set `VERIFY_LOG_DIR` to choose where it writes
+`lean-hygiene.log`. If any gate name is unknown, the script lists the
+available gates and exits with status 2 without running the valid ones.
+The [CLI tests](../test/verification-cli.test.mjs) check the exit status,
+output and files left after each invocation.
+
 ## Lean 4
 
 ```sh
