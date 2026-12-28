@@ -8,6 +8,7 @@
  * result of replaying the canonical signed event stream through
  * `port.engine`, the same engine practice tables use.
  */
+import { fateOf } from "../../sync/sync.mjs"
 import { byteHex, decode, describeMove, GAME_COPY, GAME_KINDS, optionsOf } from "../games.ts"
 import {
   BASE_CHAIN_ID,
@@ -88,7 +89,7 @@ interface Table {
   events: ReadonlyArray<SignedEvent>
   trail: Array<Hex>
   /** Live: the local player's move, applied locally, not yet in the stream. */
-  pending: { seq: number; seat: Seat; moveData: Hex; state: Hex } | null
+  pending: { seq: number; seat: Seat; moveData: Hex; state: Hex; delivery: "sending" | "waiting" } | null
   queue: Promise<void>
   stop: Unsubscribe | null
 }
@@ -96,6 +97,12 @@ interface Table {
 interface Waiter {
   readonly afterRev: number
   readonly resolve: (view: ArcadeView | null) => void
+}
+
+/** Rejections of `submit` that leave the move undecided. The stream decides it. */
+const undecided = (error: unknown): boolean => {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : null
+  return code === "undelivered" || code === "conflict"
 }
 
 const messageOf = (error: unknown): string =>
@@ -695,7 +702,24 @@ export class ArcadeStore {
     table.head = head
     table.total = first.remaining
     table.result = result
-    if (table.pending !== null && events.length > table.pending.seq) table.pending = null
+    if (table.pending !== null) {
+      const { seq, seat, moveData } = table.pending
+      const fate = fateOf({ turn: seq, seat, data: moveData }, events, (event, move) =>
+        event.seat === move.seat && event.moveData === move.data)
+      if (fate.kind !== "open") table.pending = null
+      if (fate.kind === "conflict") {
+        table.error = `Another device played this turn first: ${describeMove(table.game, fate.winner.moveData)}. ` +
+          `Your move was not used: ${describeMove(table.game, moveData)}.`
+      }
+    }
+    const saved = stream.outbox
+    if (table.pending === null && saved && saved.seq === events.length && result === 0) {
+      const outcome = await this.port.engine.step(table.game, head, saved.seat, saved.moveData)
+      if (this.table !== table) return
+      if (outcome.ok && table.events === events && table.pending === null) {
+        table.pending = { ...saved, state: outcome.state, delivery: "waiting" }
+      }
+    }
     table.phase = result !== 0 ? "finished" : stream.opponentSeated ? "playing" : "waiting"
     this.commit()
   }
@@ -736,15 +760,18 @@ export class ArcadeStore {
         return
       }
       const seq = table.events.length
-      table.pending = { seq, seat, moveData, state: outcome.state }
+      table.pending = { seq, seat, moveData, state: outcome.state, delivery: "sending" }
       table.busy = false
       this.commit()
       try {
         await this.port.matches.submit({ matchId: grant.matchId, seq, seat, moveData })
       } catch (error) {
         if (this.table === table && table.pending?.seq === seq) {
-          table.pending = null
-          table.error = `Your move was not confirmed: ${messageOf(error)}`
+          if (undecided(error)) table.pending.delivery = "waiting"
+          else {
+            table.pending = null
+            table.error = `Your move was not confirmed: ${messageOf(error)}`
+          }
         }
       }
     } catch (error) {
@@ -860,6 +887,7 @@ export class ArcadeStore {
         return seat !== null && winner === seat ? "You win." : `Seat ${winner} wins.`
       }
       case "playing":
+        if (table.pending?.delivery === "waiting") return "Your move is signed and saved. Sending it again."
         if (table.pending !== null) return "Your move is pending confirmation."
         if (seat === null) return `Seat ${turn} to move.`
         return turn === seat ? `Your move. You hold seat ${seat}.` : `Seat ${turn} to move.`

@@ -18,7 +18,9 @@ Base Arcade has 20 utilities and two local-first games. Choose **Continue on web
 
 ## Reconnecting to a live table
 
-When you reopen a saved table, the browser can show the last confirmed moves while it reconnects. If the first connection fails, the browser retries after one second and doubles the wait up to 30 seconds. Leaving the table stops retries. A successful replay clears the connection warning even if nobody has moved. Reconnecting does not resubmit a move or request a wallet signature.
+When you reopen a saved table, the browser can show the last confirmed moves while it reconnects. If the first connection fails, the browser retries after one second and doubles the wait up to 30 seconds. Leaving the table stops retries. A successful replay clears the connection warning even if nobody has moved. Reconnecting never requests a wallet signature.
+
+The browser saves a move when you sign it, before the hub receives it. If the hub does not answer, the move stays on the board and the browser sends the same signature again, including after a reload. In an authored game, submit the same move again. You cannot sign a different move for that turn. If another device played the turn first, the board shows that move and the page tells you that yours was not used. [How moves are decided](sync.md)
 
 ## Wallets and verification
 

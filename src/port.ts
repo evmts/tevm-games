@@ -171,6 +171,8 @@ export interface MatchStream {
   readonly opponentSeated: boolean
   /** The full canonical prefix, in order. */
   readonly events: ReadonlyArray<SignedEvent>
+  /** A move this device signed for the next turn that the hub has not confirmed yet. */
+  readonly outbox?: { readonly seq: number; readonly seat: Seat; readonly moveData: Hex } | null
 }
 
 export interface MatchesPort {
@@ -190,6 +192,10 @@ export interface MatchesPort {
    * The UI shows the move as "pending" until a `watch` delivery contains
    * event `seq`, and as "confirmed" from then on. Reject if the event was
    * not accepted; the UI then drops the pending move.
+   *
+   * Two rejections do not end the move, because only the stream can:
+   * - code "undelivered": signed and saved, and the port sends it again.
+   * - code "conflict": another move holds `seq`. The next delivery shows it.
    */
   submit(input: {
     readonly matchId: string

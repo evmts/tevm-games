@@ -30,7 +30,7 @@ bun run build
 bun start
 ```
 
-Open `http://127.0.0.1:4376`. Open a game for local practice, or choose **Create** to copy the MCP configuration into your agent. The local server and the MCP process share a SQLite catalogue. The web app caches its shell, interpreter, and renderer for offline use. Two people can play a practice game on one device. For a previously opened live match, the browser replays its saved signed moves offline; signing a new live move requires reconnecting.
+Open `http://127.0.0.1:4376`. Open a game for local practice, or choose **Create** to copy the MCP configuration into your agent. The local server and the MCP process share a SQLite catalogue. The web app caches its shell, interpreter, and renderer for offline use. Two people can play a practice game on one device. For a previously opened live match, the browser replays its saved signed moves offline; signing a new live move requires reconnecting. A move you signed before the connection dropped is saved and sent again when it returns.
 
 Open **Play → Find my tables** to recover the connected wallet’s seats from confirmed Base history, including after a reload or on a fresh device. Leaving a table keeps the seat. An unfilled table can be refunded by its player, and either player can refund a match after its settlement deadline. Refunds credit the wallet in the lobby contract; **Withdraw** transfers the credit in a separate wallet-approved transaction.
 
@@ -48,6 +48,8 @@ A Base transaction establishes the game module, seats, hub, verifier, and fee. T
 
 The hub submits its canonical stream in both modes: `TrustMeBro` accepts its claim and `ZK` additionally verifies the SP1 Groth16 execution proof. The operator sets prices at deployment. Settlement credits both seat fees to the immutable payout recipient; the deployer and hub signer have separate addresses and cannot redirect those fees. Paid games are tested on local Anvil. The production site offers free practice until the operator funds the hub and configures a verified Base payout recipient. The standalone client runs without a wallet or a network configuration.
 
+A signed move is saved in the browser before the hub receives it, so a lost answer or a reload does not lose the move or ask the wallet twice. [`sync/`](docs/sync.md) holds that logic as one file without dependencies, which you can use in your own turn-based game.
+
 `channel/` holds the reusable replay protocol. `network/` connects it to Base using `@tevm/effect` and `voltaire-effect`. `worker/` serves the Cloudflare relay with one Durable Object per match. `prover/` contains the SP1 guest, CPU prover, and witness format.
 
 ## Build, test & verify
@@ -59,6 +61,7 @@ The repository includes the compiled games, interpreter, raylib renderer, and co
 ```sh
 bun run build                # VibeLang typecheck + Vite web & Cloudflare Worker builds
 bun run test                 # Node integration, WASM runtime & prover suites (needs Zig 0.16.0, solc, anvil)
+bun run test:sync            # Arcade Sync: unit, guide and simulated-network suites (Node only)
 bun run test:fuzz            # Playout, malformed-input and hostile-module fuzz (wasmi against V8 on generated modules)
 bun run test:differential    # Compiled Zig modules against the Lean 4 reference and wasmi (run verify:lean first)
 bun run test:zig             # Every state, seat and move of both games, natively with Zig safety checks on
