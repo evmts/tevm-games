@@ -24,6 +24,15 @@ const purpose = scope
     "To create one, read games/guide, build the module with zig, then call games/create with its path. "
 const tool = { name: "run", description: purpose + "Use await ctx.call(name, payload) and return done(value). " + capabilities.join(". "),
   inputSchema: { type: "object", properties: { code: { type: "string", maxLength: MAX_SCRIPT } }, required: ["code"], additionalProperties: false } }
+const reply = (id, body) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...body }) + "\n")
+// Scripts can move a game, so they run one at a time in the order they arrive. Other requests do not wait for them.
+let scripts = Promise.resolve()
+async function runScript(id, code) {
+  let result
+  try { result = { content: [{ type: "text", text: JSON.stringify(await host.run(code)) }] } }
+  catch (e) { result = { isError: true, content: [{ type: "text", text: e.message || "Game action refused." }] } }
+  reply(id, { result })
+}
 try {
   for await (const line of lines) {
     let msg
@@ -42,11 +51,10 @@ try {
       case "tools/list": result = { tools: [tool] }; break
       case "tools/call":
         if (msg.params?.name !== "run") { error = { code: -32602, message: "Unknown tool" }; break }
-        try { result = { content: [{ type: "text", text: JSON.stringify(await host.run(msg.params.arguments?.code)) }] } }
-        catch (e) { result = { isError: true, content: [{ type: "text", text: e.message || "Game action refused." }] } }
-        break
+        scripts = scripts.then(() => runScript(msg.id, msg.params.arguments?.code))
+        continue
       default: error = { code: -32601, message: "Method not found" }
     }
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...(error ? { error } : { result }) }) + "\n")
+    reply(msg.id, error ? { error } : { result })
   }
-} finally { await host.close() }
+} finally { await scripts; await host.close() }
