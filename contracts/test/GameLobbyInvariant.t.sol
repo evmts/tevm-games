@@ -88,7 +88,7 @@ contract GameLobbyHandler {
         address seated = g.seats[0] == address(0) ? g.seats[1] : g.seats[0];
         address joiner = players[actorSeed % players.length];
         if (joiner == seated) {
-            joiner = players[(actorSeed + 1) % players.length];
+            joiner = players[(actorSeed % players.length + 1) % players.length];
         }
 
         vm.deal(joiner, joiner.balance + g.feePerSeat);

@@ -49,7 +49,7 @@ function code() {
   return String(n[0] % 1000000).padStart(6,"0")
 }
 
-export class ArcadeConversations extends DurableObject {
+export class ArcadeConversations extends DurableObject<unknown> {
   private readonly db = this.ctx.storage.sql
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx,env)

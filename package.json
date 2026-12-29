@@ -8,7 +8,7 @@
     "renderer": "node scripts/build-renderer.mjs",
     "artifacts": "node scripts/compile-games.mjs && node runtime/build.mjs && node scripts/build-renderer.mjs",
     "dev": "vite",
-    "build": "vibelang -p tsconfig.json && vite build && vite build --config worker.vite.config.ts && node --experimental-vm-modules bench/frontend.mjs",
+    "build": "vibelang -p tsconfig.json && vibelang -p tsconfig.worker.json && vite build && vite build --config worker.vite.config.ts && node --experimental-vm-modules bench/frontend.mjs",
     "test": "node --import=vibelang/register --test --test-concurrency=1 test/*.test.mjs runtime/test.mjs prover/test/*.mjs",
     "test:browser": "node --import=vibelang/register test/browser/run.mjs",
     "test:sync": "node --test test/sync.test.mjs test/sync-docs.test.mjs test/sync-simulation.test.mjs",

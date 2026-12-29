@@ -9,6 +9,10 @@ export interface Deployment {
   readonly firstBlock: bigint
 }
 
+// One `eth_getLogs` request covers PAGE blocks. At most SCANS requests are in flight.
+const PAGE = 2000n
+const SCANS = 4
+
 export error WrongChain { expected: bigint; actual: bigint }
 export error UnconfirmedLobbyHistory {}
 
@@ -19,19 +23,20 @@ export effect function readLobbyEvents(deployment: Deployment) {
   const anchor = try getBlockByNumber("safe")
   if (anchor === null) throw new UnconfirmedLobbyHistory()
   const through = try parseQuantityHex(anchor.number)
-  const events: LogObject[] = []
-  for (let first = deployment.firstBlock; first <= through; first += 2000n) {
-    const last = first + 1999n
+  const starts: bigint[] = []
+  for (let first = deployment.firstBlock; first <= through; first += PAGE) starts.push(first)
+  // forEach returns pages in block order, whichever request finishes first.
+  const pages = try Effect.forEach(starts, effect (first) => {
+    const last = first + PAGE - 1n
     const page = try getLogs({
       address: deployment.lobby,
       fromBlock: first,
       toBlock: last < through ? last : through
     })
-    for (const event of page) {
-      if (event.removed) throw new UnconfirmedLobbyHistory()
-      events.push(event)
-    }
-  }
+    if (page.some(event => event.removed)) throw new UnconfirmedLobbyHistory()
+    return page
+  }, { concurrency: SCANS })
+  const events: LogObject[] = pages.flat()
   const check = try getBlockByNumber(through)
   if (check?.hash !== anchor.hash) throw new UnconfirmedLobbyHistory()
   return { block: through, hash: anchor.hash, events }

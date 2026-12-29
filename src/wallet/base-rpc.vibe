@@ -9,10 +9,11 @@ export function publicBaseTransport(endpoint:string) {
   const transport = Layer.effect(Transport, effect {
     const primary = try effect { provide HttpTransport(BASE_RPC) { return try Transport } }
     const alternate = try effect { provide HttpTransport(BASE_BACKUP_RPC) { return try Transport } }
-    const checked = try cached(effect {
+    // Remember only a passing check, so one failed check does not disable failover for good.
+    const checked = try Effect.cachedWithTTL(effect {
       if ((try alternate.request<string>("eth_chainId",[])) !== "0x2105")
         throw new TransportError({transport:"http",method:"eth_chainId",message:"The alternate read service is not on Base."})
-    })
+    }, (exit) => Exit.isSuccess(exit) ? Infinity : 0)
     return Transport.of({
       rpc: primary.rpc,
       effect request<T>(method:string,params?:readonly unknown[]) {
@@ -20,7 +21,7 @@ export function publicBaseTransport(endpoint:string) {
           const reads=/^eth_(?:get[A-Za-z]+|call|estimateGas|chainId|blockNumber|gasPrice|maxPriorityFeePerGas|feeHistory)$/.test(method)
           const transient=e.statusCode===429 || (e.statusCode!==undefined && e.statusCode>=500) || (e.cause!==undefined && e.code===undefined)
           if (!reads || !transient) throw e
-          try checked
+          checked catch effect () => { throw e }
           return try alternate.request<T>(method,params)
         }
       }
