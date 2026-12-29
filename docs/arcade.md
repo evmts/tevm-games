@@ -14,7 +14,7 @@ Base Arcade has 20 utilities and three local-first games. Choose **Continue on w
 | Swap, Liquidity | Compare live Uniswap v3 pool quotes, prices and holdings. Uniswap’s interface handles the swap or liquidity position. |
 | Lend, Borrow | Inspect Aave v3 supply and borrow rates, collateral, debt and health factor. Continue in Aave to change a position. |
 | Bridge, Buy | Identify native bridge routes or get funding details for a Base address. Transfers and purchases take place with the selected external provider. |
-| Volley, Lines, Takeaway | Play a friend from a link, for free, or practice alone. See [free tables](free-tables.md). Lines and Takeaway can also join a configured paid lobby. The browser and hub replay each signed move in the same wasmi interpreter. See [game creation](../README.md#create-a-game) and [channels](../README.md#play-over-a-channel). |
+| Volley, Lines, Takeaway | Play a friend from a link, for free, or practice alone, for both seats or against the computer. See [free tables](free-tables.md). Lines and Takeaway can also join a configured paid lobby. The browser and hub replay each signed move in the same wasmi interpreter. See [game creation](../README.md#create-a-game) and [channels](../README.md#play-over-a-channel). |
 
 ## Reconnecting to a paid table
 

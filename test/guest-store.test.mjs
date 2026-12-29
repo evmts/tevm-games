@@ -81,9 +81,12 @@ test("a watcher has no moves to press and a damaged record says so", async t => 
   await ben.until(view => view.table?.guest?.role === "visitor")
   ben.send({ kind: "join-guest" })
   await ana.until(view => view.table?.options.length === 25)
+  await ben.until(view => view.table?.guest?.role === "player" && view.table.phase === "playing")
   eve.send({ kind: "visit-guest", lobbyId: id })
   const watching = await eve.until(view => view.table?.phase === "playing")
   assert.equal(watching.table.guest.role, "watcher")
+  // The view names the seat each person holds. The move log and the heading depend on it.
+  assert.deepEqual([ana, ben, eve].map(one => one.store.snapshot().table.seat), [0, 1, null])
   assert.deepEqual(watching.table.options, [])
   eve.send({ kind: "play-move", move: 0 })
   ana.send({ kind: "play-move", move: 2 })

@@ -222,6 +222,7 @@ export const ArcadeNoDeps = Html.component({
                     ? [press("Play a friend", "btn-primary", { kind: "open-guest", game: game.game, move: 0 })]
                     : []),
                   press("Practice", view.canInvite ? "" : "btn-primary", { kind: "start-practice", game: game.game }),
+                  press("Play the computer", "", { kind: "play-computer", game: game.game }),
                   ...(game.paid
                     ? [
                       press("Open trusted table", "btn-quiet", { kind: "request-create", game: game.game }),
@@ -461,11 +462,14 @@ export const ArcadeNoDeps = Html.component({
               ]
               : []),
             h.p.class("muted").children(
-              "Practice runs on this device with the same engine as live play. You move for both seats. It is free."
+              "Practice runs on this device with the same engine as live play. Move for both seats, or play the computer. It is free."
             ),
             h.div.class("row").children(
               ...view.catalog.map((game) =>
                 press(`Practice ${game.name}`, view.canInvite ? "" : "btn-primary", { kind: "start-practice", game: game.game })
+              ),
+              ...view.catalog.map((game) =>
+                press(`Play the computer at ${game.name}`, "", { kind: "play-computer", game: game.game })
               ),
               ...(view.canInvite ? [press("Open a match file", "", { kind: "open-record" })] : []),
               press("Find a table", "", { kind: "navigate", route: "explore" })
@@ -522,7 +526,8 @@ export const ArcadeNoDeps = Html.component({
           )
         ]
       const chip = table.guest === null
-        ? table.mode === "practice" ? "Practice, both seats" : `Live, seat ${table.seat}`
+        ? table.mode === "live" ? `Live, seat ${table.seat}`
+          : table.computer === null ? "Practice, both seats" : `Practice, computer in seat ${table.computer}`
         : table.guest.role === "player" ? (table.seat === 0 ? "Free table, you move first" : "Free table, you move second")
         : table.guest.role === "record" ? "Verified replay" : table.guest.role === "watcher" ? "Watching" : "Invitation"
       return [

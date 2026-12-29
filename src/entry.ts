@@ -37,7 +37,7 @@ try {
     installStore(store)
     root.replaceChildren()
     watchStages(root)
-    const practice = location.hash.match(/^#\/games\/(lines|takeaway|volley)$/)?.[1]
+    const [, practice, computer] = location.hash.match(/^#\/games\/(lines|takeaway|volley)(\/computer)?$/) ?? []
     const guest = () => location.hash.match(/^#\/games\/(t|r)\/([A-Za-z0-9_-]+)$/)
     const openGuest = (route: RegExpMatchArray | null) => {
       if (route) store.dispatch({ ...SYNC, kind: route[1] === "t" ? "visit-guest" : "open-record", lobbyId: route[2]! })
@@ -54,8 +54,8 @@ try {
     if (practice === "lines" || practice === "takeaway" || practice === "volley") {
       history.replaceState(history.state,"","#/games")
       const current=store.snapshot().table
-      if (current?.game !== practice || current.mode !== "practice") {
-        void store.turn({...SYNC,kind:"start-practice",game:practice},-1)
+      if (current?.game !== practice || current.mode !== "practice" || (current.computer !== null) !== !!computer) {
+        void store.turn({...SYNC,kind:computer ? "play-computer" : "start-practice",game:practice},-1)
       }
     }
     Effect.runFork(Layer.launch(BrowserHost.mount(Arcade, {}, root)))
