@@ -9,7 +9,14 @@ import { INVITE_PATH, inviteLink, invitePage } from "../src/invite.ts"
 import { startWorker } from "./worker.mjs"
 
 const index = await readFile(new URL("../index.html", import.meta.url), "utf8")
-const tagsOf = html => Object.fromEntries([...html.matchAll(/<meta (?:name|property)="([^"]+)" content="([^"]*)"/g)].map(([, key, value]) => [key, value]))
+const tagsOf = html => {
+  const tags = {}
+  for (const [, key, value] of html.matchAll(/<meta (?:name|property)="(description|og:[^"]+|twitter:[^"]+)" content="([^"]*)"/g)) {
+    assert.ok(!Object.hasOwn(tags, key), `Duplicate preview tag: ${key}`)
+    tags[key] = value
+  }
+  return tags
+}
 const scripts = html => html.match(/<(?:script|link)\b[^>]*>/g)
 
 test("an invitation page names the game and changes nothing that loads", async () => {
@@ -18,7 +25,14 @@ test("an invitation page names the game and changes nothing that loads", async (
     assert.match(page, new RegExp(`<title>Play ${name} with me</title>`))
     assert.equal(tags["og:title"], `Play ${name} with me`)
     assert.match(tags.description, /^Free, in the browser\. No account, wallet or download\. /)
+    assert.equal(tags["og:description"], tags.description)
+    assert.equal(tags["og:url"], `https://arcade.test/play/${game}`)
     assert.equal(tags["og:image"], `https://arcade.test/invite/${game}.png`)
+    assert.equal(tags["og:image:alt"], `A ${name} board`)
+    assert.equal(tags["twitter:card"], "summary_large_image")
+    for (const key of ["title", "description", "image", "image:alt"]) {
+      assert.equal(tags[`twitter:${key}`], tags[`og:${key}`])
+    }
     const image = await readFile(new URL(`../public/invite/${game}.png`, import.meta.url))
     assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [1200, 630])
     assert.deepEqual(scripts(page), scripts(index))
@@ -49,7 +63,10 @@ test("the Worker serves the sealed page with the preview", { timeout: 60_000 }, 
   const reply = await fetch(new URL("/play/volley", api))
   assert.equal(reply.headers.get("content-type"), "text/html; charset=utf-8")
   const page = await reply.text()
-  assert.equal(tagsOf(page)["og:image"], new URL("/invite/volley.png", api).href)
+  const tags = tagsOf(page)
+  assert.equal(tags["og:image"], new URL("/invite/volley.png", api).href)
+  assert.equal(tags["twitter:image"], tags["og:image"])
+  assert.equal(tags["og:url"], new URL("/play/volley", api).href)
   assert.deepEqual(scripts(page), scripts(html))
   const head = await fetch(new URL("/play/volley", api), { method: "HEAD" })
   assert.deepEqual([head.status, await head.text()], [200, ""])

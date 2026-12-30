@@ -7,7 +7,8 @@ import type { GameKind } from "./port.ts"
  */
 export const INVITE_PATH = /^\/play\/(lines|takeaway|volley)$/
 
-export const inviteLink = (origin: string, game: GameKind, id: string) => `${origin}/play/${game}#/games/t/${id}`
+const inviteUrl = (origin: string, game: GameKind) => `${origin}/play/${game}`
+export const inviteLink = (origin: string, game: GameKind, id: string) => `${inviteUrl(origin, game)}#/games/t/${id}`
 
 const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
 
@@ -17,11 +18,19 @@ export function invitePage(html: string, game: GameKind, origin: string): string
   const title = `Play ${name} with me`
   const description = `Free, in the browser. No account, wallet or download. ${rule}`
   const image = `${origin}/invite/${game}.png`
-  const tags = [
-    ["og:type", "website"], ["og:site_name", "Base Arcade"], ["og:title", title], ["og:description", description],
-    ["og:image", image], ["og:image:width", "1200"], ["og:image:height", "630"], ["og:image:alt", `A ${name} board`]
-  ].map(([key, value]) => `<meta property="${key}" content="${escape(value!)}">`)
+  const alt = `A ${name} board`
+  // Reuse the homepage's tags so readers that choose the first or last value agree.
+  const preview = new Map([
+    ["description", description], ["og:url", inviteUrl(origin, game)],
+    ["og:title", title], ["twitter:title", title],
+    ["og:description", description], ["twitter:description", description],
+    ["og:image", image], ["twitter:image", image],
+    ["og:image:alt", alt], ["twitter:image:alt", alt]
+  ])
   return html
-    .replace(/<meta name="description"[^>]*>/, () => `<meta name="description" content="${escape(description)}">`)
-    .replace(/<title>[^<]*<\/title>/, () => [`<title>${escape(title)}</title>`, ...tags, '<meta name="twitter:card" content="summary_large_image">'].join("\n  "))
+    .replace(/<title>[^<]*<\/title>/, () => `<title>${escape(title)}</title>`)
+    .replace(/(<meta (?:name|property)="([^"]+)" content=")[^"]*"/g, (tag, prefix, key) => {
+      const value = preview.get(key)
+      return value === undefined ? tag : `${prefix}${escape(value)}"`
+    })
 }
