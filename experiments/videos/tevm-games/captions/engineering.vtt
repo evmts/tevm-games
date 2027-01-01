@@ -1,0 +1,77 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:06.292
+Seat 0 takes three counters. The browser proposes the move, a wallet signs, and a relay receives it.
+
+2
+00:00:06.292 --> 00:00:11.917
+The relay stores it for the opponent. All three run the same rules before they accept it.
+
+3
+00:00:11.917 --> 00:00:15.417
+Channel.propose runs the rules: thirteen becomes ten.
+
+4
+00:00:15.417 --> 00:00:19.750
+It then hashes the new state, so the player signs an exact outcome.
+
+5
+00:00:19.750 --> 00:00:24.875
+The game is WebAssembly. The wasmi interpreter starts a fresh instance per call.
+
+6
+00:00:24.875 --> 00:00:30.333
+Fuel stops endless loops. Floating point is off, so every machine gets the same bytes.
+
+7
+00:00:30.333 --> 00:00:34.125
+The step function checks turn and amount before it writes.
+
+8
+00:00:34.125 --> 00:00:38.292
+Then it writes two bytes: the counters left, and the other seat.
+
+9
+00:00:38.292 --> 00:00:42.875
+The signed message names the opening, turn, move and claimed new state.
+
+10
+00:00:42.875 --> 00:00:47.458
+It also names the previous head, and its own hash becomes the next one.
+
+11
+00:00:47.458 --> 00:00:50.750
+Channel.accept first checks the seat's signature.
+
+12
+00:00:50.750 --> 00:00:55.042
+Then it replays the move and compares the state hash with its own.
+
+13
+00:00:55.042 --> 00:00:59.917
+In our run, a stale head, the wrong key and a false state were each refused.
+
+14
+00:00:59.917 --> 00:01:04.417
+A single SQL insert adds the move only if it extends the current head.
+
+15
+00:01:04.417 --> 00:01:09.625
+Resending the same move is harmless. A different move for that turn is a conflict.
+
+16
+00:01:09.625 --> 00:01:14.792
+The project reports about half a millisecond for a thirteen-move replay in wasmi.
+
+17
+00:01:14.792 --> 00:01:19.583
+V8 was faster in all four, but wasmi gives every host the same interpreter.
+
+18
+00:01:19.583 --> 00:01:24.042
+We ran the rules, the signatures, the hash chain and the event store.
+
+19
+00:01:24.042 --> 00:01:28.167
+The live relay, wallet and settlement were only read in source.

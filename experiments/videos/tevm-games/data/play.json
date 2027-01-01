@@ -1,0 +1,55 @@
+{
+  "moduleBytes": 735,
+  "initial": "0x0d00",
+  "refused": [
+    {
+      "label": "take 4",
+      "seat": 0,
+      "take": 4,
+      "reason": "rejected"
+    },
+    {
+      "label": "seat 1 moves first",
+      "seat": 1,
+      "take": 3,
+      "reason": "rejected"
+    }
+  ],
+  "moves": [
+    {
+      "seat": 0,
+      "take": 3,
+      "state": "0x0a01",
+      "left": 10,
+      "result": 0
+    },
+    {
+      "seat": 1,
+      "take": 3,
+      "state": "0x0700",
+      "left": 7,
+      "result": 0
+    },
+    {
+      "seat": 0,
+      "take": 3,
+      "state": "0x0401",
+      "left": 4,
+      "result": 0
+    },
+    {
+      "seat": 1,
+      "take": 3,
+      "state": "0x0100",
+      "left": 1,
+      "result": 0
+    },
+    {
+      "seat": 0,
+      "take": 1,
+      "state": "0x0001",
+      "left": 0,
+      "result": 1
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Play any game alone</title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif; --line: light-dark(#8a8f98, #6d737d); --one: light-dark(#0b57d0, #8ab4f8); --two: light-dark(#a8420a, #ffb38a) }
+  body { max-width: 34rem; margin: 2rem auto; padding: 0 1rem }
+  h1 { font-size: 1.5rem; margin: 0 0 1rem }
+  button, select { font: inherit; min-height: 44px; padding: 0 .9rem; border: 1px solid var(--line); border-radius: 8px; background: Canvas; color: CanvasText }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--one); outline-offset: 2px }
+  button:enabled { cursor: pointer }
+  .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin: 1rem 0 }
+  #verdict { min-height: 3rem; font-weight: 600 }
+  #board { display: grid; gap: 6px; width: fit-content }
+  #board button { width: 64px; height: 64px; padding: 0; font-size: 1.1rem }
+  #board .s1 { color: var(--one); border: 3px solid } #board .s2 { color: var(--two); border: 3px dashed }
+  #board small { display: block; font-size: .7rem }
+  label { display: inline-flex; gap: .4rem; align-items: center }
+</style>
+<h1>Play any game alone</h1>
+<div class="row">
+  <label>Game <select id="game"></select></label>
+  <label>or open a module <input id="file" type="file" accept=".wasm"></label>
+</div>
+<p id="verdict" role="status"></p>
+<div class="row">
+  <button id="as0">Play first</button><button id="as1">Play second</button>
+  <label><input id="hints" type="checkbox"> Show where each move leads</label>
+</div>
+<p id="status" role="status"></p>
+<p id="position"></p>
+<div id="board" role="group" aria-label="Board"></div>
+<script type="module">/*PAGE*/</script>
+</html>
